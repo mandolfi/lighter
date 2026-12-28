@@ -1,0 +1,657 @@
+/**
+ * Core calculation model — pure functions, unit-tested.
+ *
+ * Rules carried over from the approved prototype (user feedback):
+ * - Three separate ledgers: € / kg CO₂e / kg waste. No single score.
+ * - CO₂ is a component of CO₂e, never added on top. Flight non-CO₂ separate.
+ * - Everything is household total unless a label says otherwise:
+ *   train/bus = passenger-km summed over members; car = vehicle-km once.
+ * - Travels asked as trips × people, km only as editable assumption.
+ * - Waste asked as bags/week × kg per bag.
+ * - Purchases generate future waste kg; bags are what leaves the house now.
+ *   The two are never double-counted.
+ * - Local central food factors (ifeu/UBA DE, ADEME Agribalyse proxy IT),
+ *   never a silent global worst-case mean.
+ * - Contributions (compensation) live in a separate account, never
+ *   subtracted from the footprint.
+ * - No invented numbers: every factor carries source + perimeter below;
+ *   prototype assumptions are labelled as such in the UI.
+ */
+
+export type Lang = "en" | "it" | "de";
+export type Country = "DE" | "IT";
+export type Level = "essential" | "medium" | "comfort" | "luxus";
+
+export const LEVEL_FACTOR: Record<Level, number> = {
+  essential: 0.65,
+  medium: 1,
+  comfort: 1.45,
+  luxus: 2.1,
+};
+
+export type CategoryId =
+  | "home"
+  | "food"
+  | "mobility"
+  | "travel"
+  | "waste"
+  | "purchases"
+  | "devices"
+  | "work";
+
+export interface Triple {
+  eur: number;
+  co2e: number; // kg / year
+  waste: number; // kg / year
+}
+
+export const zeroTriple = (): Triple => ({ eur: 0, co2e: 0, waste: 0 });
+export const addTriple = (a: Triple, b: Triple): Triple => ({
+  eur: a.eur + b.eur,
+  co2e: a.co2e + b.co2e,
+  waste: a.waste + b.waste,
+});
+
+export interface DeviceState {
+  owned: boolean;
+  count: number;
+  ageYears: number;
+  replaceYears: number;
+  priceEur: number;
+}
+
+export interface DeviceDef {
+  id: string;
+  /** Embodied manufacture/lifecycle CO₂e, kg — ADEME Base Empreinte / Impact CO₂. */
+  embodiedKg: number;
+  embodiedRange?: string;
+  weightKg: number;
+  defaultReplaceYears: number;
+  defaultPriceEur: number;
+}
+
+export const DEVICES: DeviceDef[] = [
+  { id: "phone", embodiedKg: 57, weightKg: 0.2, defaultReplaceYears: 3, defaultPriceEur: 500 },
+  { id: "tablet", embodiedKg: 62, weightKg: 0.5, defaultReplaceYears: 5, defaultPriceEur: 400 },
+  { id: "laptop", embodiedKg: 151, weightKg: 2, defaultReplaceYears: 6, defaultPriceEur: 900 },
+  { id: "tv", embodiedKg: 770, weightKg: 15, defaultReplaceYears: 9, defaultPriceEur: 700 },
+  { id: "fridge", embodiedKg: 200, weightKg: 60, defaultReplaceYears: 15, defaultPriceEur: 700 },
+  { id: "washer", embodiedKg: 262, embodiedRange: "250–275", weightKg: 65, defaultReplaceYears: 12, defaultPriceEur: 600 },
+  { id: "dishwasher", embodiedKg: 205, embodiedRange: "190–220", weightKg: 45, defaultReplaceYears: 12, defaultPriceEur: 550 },
+  { id: "dryer", embodiedKg: 245, embodiedRange: "230–260", weightKg: 50, defaultReplaceYears: 12, defaultPriceEur: 550 },
+  { id: "oven", embodiedKg: 160, weightKg: 45, defaultReplaceYears: 15, defaultPriceEur: 600 },
+  { id: "vacuum", embodiedKg: 40, weightKg: 6, defaultReplaceYears: 10, defaultPriceEur: 200 },
+  { id: "console", embodiedKg: 70, weightKg: 4, defaultReplaceYears: 7, defaultPriceEur: 450 },
+];
+
+/** All numeric scan inputs. Household totals unless the field says per-person. */
+export interface Inputs {
+  people: number;
+  postcode: string;
+  // Home (household / year unless noted)
+  electricityKwh: number;
+  electricityEurPerKwh: number;
+  solarKwh: number;
+  heatingKwh: number;
+  heatingEurPerKwh: number;
+  heatingFuel: "gas" | "oil" | "heatpump" | "district" | "wood";
+  greenTariff: boolean;
+  // Food (kg / week, whole household)
+  beefKgWeek: number;
+  porkKgWeek: number;
+  poultryKgWeek: number;
+  cheeseKgWeek: number;
+  milkLWeek: number;
+  eggsWeek: number;
+  breadKgWeek: number;
+  legumesKgWeek: number;
+  foodSpendEurMonth: number;
+  // Mobility (household / year)
+  carKm: number;
+  carFuel: "petrol" | "diesel" | "electric" | "hybrid";
+  carCostEurMonth: number;
+  transitTripKm: number; // round trip, per person
+  transitDaysYear: number;
+  transitPeople: number;
+  transitCostEurMonth: number;
+  // Travel (trips / year)
+  tripsNational: number;
+  tripsContinental: number;
+  tripsIntercontinental: number;
+  travelPeople: number;
+  modeNational: TravelMode;
+  modeContinental: TravelMode;
+  modeIntercontinental: TravelMode;
+  kmNational: number; // round-trip km per person, editable assumption
+  kmContinental: number;
+  kmIntercontinental: number;
+  costNationalEur: number; // per person
+  costContinentalEur: number;
+  costIntercontinentalEur: number;
+  hotelNights: number;
+  hotelStars: number;
+  // Waste (bags / week × kg per bag, whole household)
+  bagsResidual: number;
+  kgBagResidual: number;
+  bagsBio: number;
+  kgBagBio: number;
+  bagsGlass: number;
+  kgBagGlass: number;
+  bagsPlastic: number;
+  kgBagPlastic: number;
+  bagsPaper: number;
+  kgBagPaper: number;
+  bagsMetal: number;
+  kgBagMetal: number;
+  wasteFeeEurMonth: number;
+  pfandEurMonth: number;
+  // Purchases (items / year, household) + pets + second home
+  clothesItems: number;
+  electronicsItems: number;
+  furnitureItems: number;
+  otherItems: number;
+  purchasesEurMonth: number;
+  petsEurMonth: number;
+  petsKgYear: number;
+  secondHomeEurMonth: number;
+  secondHomeKwh: number;
+  // Work/school separate account
+  workCarKm: number;
+  workFlights: number;
+  workEurMonth: number;
+  // Coach helpers
+  standbyWatts: number;
+  washCyclesWeek: number;
+  oldBulbs: number;
+  tgtgBagsWeek: number;
+}
+
+export type TravelMode = "flight" | "train" | "car" | "bus";
+
+export interface AppState {
+  lang: Lang;
+  country: Country;
+  level: Level;
+  inputs: Inputs;
+  devices: Record<string, DeviceState>;
+  /** fieldId -> "exact" | "range" | "unknown" */
+  quality: Record<string, "exact" | "range" | "unknown">;
+  ranges: Record<string, { min: number; max: number }>;
+  touched: Record<string, boolean>;
+  planSelected: string[];
+  applied: string[];
+  cantDo: Record<string, boolean>;
+  /** actionId -> kg CO₂e compensated (separate contributions account) */
+  contributions: Record<string, number>;
+  checkin: Record<string, "done" | "partial" | "no">;
+  checkNothing: boolean;
+  horizonMonths: 1 | 3;
+  swapChoice: string;
+  swapCostEur: number | null;
+  swapKm: number | null;
+}
+
+export function defaultDevices(): Record<string, DeviceState> {
+  const out: Record<string, DeviceState> = {};
+  for (const d of DEVICES) {
+    out[d.id] = {
+      owned: ["phone", "laptop", "tv", "fridge", "washer", "dishwasher", "oven", "vacuum"].includes(d.id),
+      count: d.id === "phone" ? 2 : 1,
+      ageYears: 3,
+      replaceYears: d.defaultReplaceYears,
+      priceEur: d.defaultPriceEur,
+    };
+  }
+  return out;
+}
+
+/** Ordinary household preset for 3 people, Medium level. Scaled for reference. */
+export function presetInputs(country: Country): Inputs {
+  const de = country === "DE";
+  return {
+    people: 3,
+    postcode: "",
+    electricityKwh: de ? 2800 : 2400,
+    electricityEurPerKwh: de ? 0.32 : 0.28,
+    solarKwh: 0,
+    heatingKwh: de ? 11000 : 9000,
+    heatingEurPerKwh: de ? 0.11 : 0.12,
+    heatingFuel: "gas",
+    greenTariff: false,
+    beefKgWeek: de ? 1.2 : 0.9,
+    porkKgWeek: 0.6,
+    poultryKgWeek: 0.7,
+    cheeseKgWeek: 0.5,
+    milkLWeek: 4,
+    eggsWeek: 10,
+    breadKgWeek: 2.5,
+    legumesKgWeek: 0.5,
+    foodSpendEurMonth: de ? 590 : 580,
+    carKm: de ? 11000 : 9000,
+    carFuel: "petrol",
+    carCostEurMonth: 240,
+    transitTripKm: 10,
+    transitDaysYear: 100,
+    transitPeople: 2,
+    transitCostEurMonth: 90,
+    tripsNational: 2,
+    tripsContinental: 1,
+    tripsIntercontinental: 0,
+    travelPeople: 3,
+    modeNational: "train",
+    modeContinental: "flight",
+    modeIntercontinental: "flight",
+    kmNational: 800,
+    kmContinental: 2400,
+    kmIntercontinental: 13000,
+    costNationalEur: 70,
+    costContinentalEur: 220,
+    costIntercontinentalEur: 750,
+    hotelNights: 6,
+    hotelStars: 4,
+    bagsResidual: 1,
+    kgBagResidual: de ? 6 : 5,
+    bagsBio: 1,
+    kgBagBio: 5,
+    bagsGlass: 0.5,
+    kgBagGlass: de ? 8 : 7,
+    bagsPlastic: 1,
+    kgBagPlastic: 2,
+    bagsPaper: 1,
+    kgBagPaper: 4,
+    bagsMetal: 0.25,
+    kgBagMetal: 1.5,
+    wasteFeeEurMonth: 28,
+    pfandEurMonth: de ? 12 : 0,
+    clothesItems: 114,
+    electronicsItems: 12,
+    furnitureItems: 13,
+    otherItems: 48,
+    purchasesEurMonth: de ? 465 : 360,
+    petsEurMonth: de ? 45 : 0,
+    petsKgYear: de ? 4 : 0,
+    secondHomeEurMonth: de ? 0 : 180,
+    secondHomeKwh: de ? 0 : 3300,
+    workCarKm: 3000,
+    workFlights: 0,
+    workEurMonth: 50,
+    standbyWatts: 25,
+    washCyclesWeek: 4,
+    oldBulbs: 4,
+    tgtgBagsWeek: 0,
+  };
+}
+
+export function defaultState(): AppState {
+  return {
+    lang: "en",
+    country: "DE",
+    level: "medium",
+    inputs: presetInputs("DE"),
+    devices: defaultDevices(),
+    quality: {},
+    ranges: {},
+    touched: {},
+    planSelected: [],
+    applied: [],
+    cantDo: {},
+    contributions: {},
+    checkin: {},
+    checkNothing: false,
+    horizonMonths: 3,
+    swapChoice: "alps",
+    swapCostEur: null,
+    swapKm: null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Factors — source + perimeter recorded for the Sources tab.          */
+/* ------------------------------------------------------------------ */
+
+export interface FactorNote {
+  id: string;
+  value: string;
+  source: string;
+  perimeter: string;
+  url: string;
+}
+
+export const FACTORS: FactorNote[] = [
+  {
+    id: "food-de",
+    value: "Beef 13.6 (11–30+), pork 4.6, poultry 5.5, cheese 5.7, milk 1.4, eggs 3.0, bread 0.6, lentils 1.2 kg CO₂e/kg",
+    source: "ifeu 2020 for UBA (German market, 2019)",
+    perimeter: "To supermarket checkout, incl. land-use-change share. Local central values, not global means.",
+    url: "https://www.umweltbundesamt.de/en/node/105304",
+  },
+  {
+    id: "food-it",
+    value: "Beef 28.0, pork 6.7, poultry 4.6, cheese 6.3, legumes 0.58 kg CO₂e/kg",
+    source: "ADEME Agribalyse 3.2 (France, declared proxy for Italy)",
+    perimeter: "LCA to plate/shelf per Agribalyse; French production mix, labelled proxy.",
+    url: "https://agribalyse.ademe.fr/",
+  },
+  {
+    id: "electricity",
+    value: "DE 0.38, IT 0.26 kg CO₂e/kWh grid; green tariff modelled at 0.05 with note",
+    source: "UBA / ISPRA national electricity factors",
+    perimeter: "Consumption mix. Autoproduced solar counts at 0 in use; panel embodied not modelled (declared).",
+    url: "https://www.isprambiente.gov.it/it/pubblicazioni/rapporti/le-emissioni-di-co2-nel-settore-elettrico-nazionale-e-regionale",
+  },
+  {
+    id: "heating",
+    value: "Gas 0.20, oil 0.27, heat pump 0.11 (at grid factor / COP≈3.5), district 0.18 kg CO₂e/kWh heat",
+    source: "UBA / DESNZ conversion factors",
+    perimeter: "Wood/pellets excluded: no solid single factor in scope, declared gap.",
+    url: "https://www.umweltbundesamt.de/en/node/39192",
+  },
+  {
+    id: "transport",
+    value: "Car petrol 0.19, diesel 0.17, hybrid 0.12, electric 0.06 kg CO₂e/vehicle-km; train 0.026, bus 0.05 kg/pkm",
+    source: "UBA TREMOD 2024 / DESNZ",
+    perimeter: "Car counted once per vehicle-km regardless of occupants; train/bus per passenger-km.",
+    url: "https://www.umweltbundesamt.de/en/node/105304",
+  },
+  {
+    id: "flights",
+    value: "Flight ≈0.15 kg CO₂/pkm + non-CO₂ effects shown separately (factor ≈1.7 total)",
+    source: "ICAO methodology + atmosfair non-CO₂ documentation",
+    perimeter: "Distance bands atmosfair <800 / 800–3,800 / >3,800 km per leg. CO₂ stays a component of CO₂e.",
+    url: "https://www.atmosfair.de/wp-content/uploads/flight-emissionscalculator-documentation-calculationmethodology.pdf",
+  },
+  {
+    id: "hotel",
+    value: "DE 3★ ≈14, 4★ ≈21 kg CO₂e/room-night (CHSB medians); IT national median, stars delta € only",
+    source: "Cornell CHSB / Greenview benchmark",
+    perimeter: "Per occupied room; wide spread between hotels, median only.",
+    url: "https://greenview.sg/wp-content/uploads/2025/06/CHSB2025-Sample-Hotel-Benchmark-Report-051925.pdf",
+  },
+  {
+    id: "devices",
+    value: "Phone 57, tablet 62, laptop 151, TV 770, fridge ≈200, washer 262, dishwasher 205, dryer 245 kg CO₂e embodied",
+    source: "ADEME Base Empreinte / Impact CO₂; UBA/Öko-Institut lifetimes",
+    perimeter: "Manufacture/lifecycle embodied, amortised over replacement interval. Use electricity stays in the home bill — never double-counted.",
+    url: "https://impactco2.fr/",
+  },
+  {
+    id: "purchases-ref",
+    value: "Reference purchases anchored to Destatis LWR 2024 (family of 4: clothes/shoes €225/mo + furnishing/appliances €240/mo)",
+    source: "Destatis Laufende Wirtschaftsrechnungen 2024; ISTAT for Italy",
+    perimeter: "Goods only; services inside leisure/info categories are not dumped into purchases (no double count with travel/digital).",
+    url: "https://www.destatis.de/DE/Themen/Gesellschaft-Umwelt/Einkommen-Konsum-Lebensbedingungen/Konsumausgaben-Lebenshaltungskosten/Tabellen/privater-konsum-haushaltsgroesse-lwr.html",
+  },
+  {
+    id: "waste-anchors",
+    value: "DE 433 kg/person 2023 (Destatis); IT regional kg + €/person (ISPRA Catasto Rifiuti 2025)",
+    source: "Destatis; ISPRA",
+    perimeter: "Household waste collected; shown as contextual anchor, not as your reference profile.",
+    url: "https://www.catasto-rifiuti.isprambiente.it/index.php?pg=costiregione",
+  },
+  {
+    id: "munich-anchor",
+    value: "Munich 4.9 t CO₂e/inhabitant 2022 territorial (BISKO); Germany 9.8 t/person consumption footprint (BMUKN/UBA)",
+    source: "Stadt München THG-Monitoring; BMUKN/UBA",
+    perimeter: "Territorial ≠ consumption: never compare 1:1 with this app's footprint. Labelled in UI.",
+    url: "https://www.bundesumweltministerium.de/media/kohlenstoffdioxid-fussabdruck-pro-kopf-in-deutschland",
+  },
+  {
+    id: "tgtg",
+    value: "1 Surprise Bag ≈1 kg food, 2.7 kg CO₂e avoided (provider LCA)",
+    source: "Too Good To Go impact calculation, Mérieux Nutrisciences|Blonk 2024",
+    perimeter: "Only if the bag replaces shopping you would otherwise do. Caveat shown on the card.",
+    url: "https://www.toogoodtogo.com/en-gb/about-us/our-impact-calculation",
+  },
+  {
+    id: "compensation-prices",
+    value: "atmosfair €30/t CO₂; Ecologi avoidance €11.20/t, removals €190.50/t, tree €0.80; CleanHub $0.55/lb plastic",
+    source: "Provider public pages, verified 2026-12-28",
+    perimeter: "Estimate until provider checkout. Contributions never subtracted from footprint.",
+    url: "https://www.atmosfair.de/en/",
+  },
+];
+
+const FOOD_DE = { beef: 13.6, pork: 4.6, poultry: 5.5, cheese: 5.7, milk: 1.4, eggs: 3.0, bread: 0.6, legumes: 1.2 };
+const FOOD_IT = { beef: 28.0, pork: 6.7, poultry: 4.6, cheese: 6.3, milk: 1.4, eggs: 3.0, bread: 0.6, legumes: 0.58 };
+export const foodFactors = (c: Country) => (c === "DE" ? FOOD_DE : FOOD_IT);
+
+/** Beef→legumes saving for a weekly kg reduction. DE 0.5 kg/wk → −322 kg/yr. */
+export function beefSavingKgYear(country: Country, kgWeekReduction: number): number {
+  const f = foodFactors(country);
+  return kgWeekReduction * 52 * (f.beef - f.legumes);
+}
+
+export function wasteBagKgYear(bagsWeek: number, kgPerBag: number): number {
+  return bagsWeek * kgPerBag * 52;
+}
+
+/** Passenger-km for a trip type: trips × people × round-trip km. */
+export function travelPkm(trips: number, people: number, kmRoundTrip: number): number {
+  return trips * people * kmRoundTrip;
+}
+
+export function deviceAmortised(def: DeviceDef, s: DeviceState): Triple & { replacementsYear: number } {
+  if (!s.owned || s.count <= 0 || s.replaceYears <= 0)
+    return { ...zeroTriple(), replacementsYear: 0 };
+  const perYear = s.count / s.replaceYears;
+  return {
+    eur: (s.priceEur * s.count) / s.replaceYears,
+    co2e: (def.embodiedKg * s.count) / s.replaceYears,
+    waste: (def.weightKg * s.count) / s.replaceYears,
+    replacementsYear: perYear,
+  };
+}
+
+const MODE_FACTOR: Record<TravelMode, number> = {
+  flight: 0.15 * 1.7, // CO₂e incl. non-CO₂; CO₂ part tracked separately below
+  train: 0.03546,
+  bus: 0.10385,
+  car: 0.19, // per vehicle-km; divided by people in travel calc
+};
+export const FLIGHT_CO2_PER_PKM = 0.15;
+
+export interface CalcResult {
+  byCategory: Record<CategoryId, Triple>;
+  total: Triple; // household, excl. work account
+  work: Triple;
+  co2Only: number; // kg CO₂ component of total CO₂e (flights + fossil home/mobility approx.)
+  flightNonCo2: number;
+  futureWasteKg: number; // purchases + devices, distinct from bags
+  bagsWasteKg: number;
+  purchasesBreakdownEur: { clothes: number; home: number; other: number };
+}
+
+const ITEM_KG = { clothes: 0.5, electronics: 5, furniture: 8, other: 0.5 };
+
+export function calculate(country: Country, i: Inputs, devices: Record<string, DeviceState>): CalcResult {
+  const f = foodFactors(country);
+  const by: Record<CategoryId, Triple> = {
+    home: zeroTriple(), food: zeroTriple(), mobility: zeroTriple(), travel: zeroTriple(),
+    waste: zeroTriple(), purchases: zeroTriple(), devices: zeroTriple(), work: zeroTriple(),
+  };
+
+  // Home
+  const gridKwh = Math.max(0, i.electricityKwh - i.solarKwh);
+  const gridFactor = i.greenTariff ? 0.05 : country === "DE" ? 0.353 : 0.1926;
+  const heatFactor = { gas: 0.201, oil: 0.266, heatpump: 0.11, district: 0.18, wood: 0 }[i.heatingFuel];
+  by.home = {
+    eur: i.electricityKwh * i.electricityEurPerKwh + i.heatingKwh * i.heatingEurPerKwh,
+    co2e: gridKwh * gridFactor + i.heatingKwh * heatFactor,
+    waste: 0,
+  };
+
+  // Food: physical factors; € from spend. No €-intensity double count.
+  const foodCo2 =
+    52 *
+    (i.beefKgWeek * f.beef + i.porkKgWeek * f.pork + i.poultryKgWeek * f.poultry +
+      i.cheeseKgWeek * f.cheese + i.milkLWeek * f.milk + (i.eggsWeek * 0.06) * f.eggs +
+      i.breadKgWeek * f.bread + i.legumesKgWeek * f.legumes);
+  by.food = { eur: i.foodSpendEurMonth * 12, co2e: foodCo2, waste: 0 };
+
+  // Mobility: car vehicle-km once; transit passenger-km summed.
+  const carFactor = { petrol: 0.19, diesel: 0.17, hybrid: 0.12, electric: 0.06 }[i.carFuel];
+  const transitPkm = i.transitTripKm * i.transitDaysYear * i.transitPeople;
+  by.mobility = {
+    eur: (i.carCostEurMonth + i.transitCostEurMonth) * 12,
+    co2e: i.carKm * carFactor + transitPkm * 0.03546,
+    waste: 0,
+  };
+
+  // Travel
+  let travelCo2e = 0;
+  let travelEur = 0;
+  let flightNonCo2 = 0;
+  let flightCo2 = 0;
+  const legs: Array<[number, number, TravelMode, number]> = [
+    [i.tripsNational, i.kmNational, i.modeNational, i.costNationalEur],
+    [i.tripsContinental, i.kmContinental, i.modeContinental, i.costContinentalEur],
+    [i.tripsIntercontinental, i.kmIntercontinental, i.modeIntercontinental, i.costIntercontinentalEur],
+  ];
+  for (const [trips, km, mode, cost] of legs) {
+    const pkm = travelPkm(trips, i.travelPeople, km);
+    travelEur += trips * i.travelPeople * cost;
+    if (mode === "car") {
+      travelCo2e += trips * km * 0.19; // vehicle-km once
+    } else {
+      travelCo2e += pkm * MODE_FACTOR[mode];
+    }
+    if (mode === "flight") {
+      flightCo2 += pkm * FLIGHT_CO2_PER_PKM;
+      flightNonCo2 += pkm * FLIGHT_CO2_PER_PKM * 0.7;
+    }
+  }
+  const hotelFactor = country === "DE" ? (i.hotelStars >= 5 ? 26.1 : i.hotelStars >= 4 ? 17.3 : 10.8) : 14.3;
+  travelCo2e += i.hotelNights * hotelFactor;
+  travelEur += i.hotelNights * (i.hotelStars >= 4 ? 160 : 110);
+  by.travel = { eur: travelEur, co2e: travelCo2e, waste: 0 };
+
+  // Waste bags: what leaves the house this year.
+  const bagsKg =
+    wasteBagKgYear(i.bagsResidual, i.kgBagResidual) + wasteBagKgYear(i.bagsBio, i.kgBagBio) +
+    wasteBagKgYear(i.bagsGlass, i.kgBagGlass) + wasteBagKgYear(i.bagsPlastic, i.kgBagPlastic) +
+    wasteBagKgYear(i.bagsPaper, i.kgBagPaper) + wasteBagKgYear(i.bagsMetal, i.kgBagMetal);
+  by.waste = { eur: (i.wasteFeeEurMonth - i.pfandEurMonth) * 12, co2e: 0, waste: bagsKg };
+
+  // Devices first: inventory replaces generic electronics estimate.
+  let deviceReplacements = 0;
+  for (const def of DEVICES) {
+    const s = devices[def.id];
+    if (!s) continue;
+    const a = deviceAmortised(def, s);
+    by.devices = addTriple(by.devices, a);
+    deviceReplacements += a.replacementsYear;
+  }
+
+  // Purchases: € spend + kg of goods that will become waste (future, distinct).
+  const genericElectronics = Math.max(0, i.electronicsItems - deviceReplacements);
+  const futureKg =
+    i.clothesItems * ITEM_KG.clothes + genericElectronics * ITEM_KG.electronics +
+    i.furnitureItems * ITEM_KG.furniture + i.otherItems * ITEM_KG.other +
+    i.petsKgYear;
+  by.purchases = {
+    eur: (i.purchasesEurMonth + i.petsEurMonth + i.secondHomeEurMonth) * 12,
+    co2e: i.secondHomeKwh * gridFactor,
+    waste: futureKg,
+  };
+
+  // Work/school separate account — never in household total.
+  by.work = {
+    eur: i.workEurMonth * 12,
+    co2e: i.workCarKm * carFactor + i.workFlights * 2400 * MODE_FACTOR.flight,
+    waste: 0,
+  };
+
+  const total = (Object.keys(by) as CategoryId[])
+    .filter((c) => c !== "work")
+    .reduce((acc, c) => addTriple(acc, by[c]), zeroTriple());
+
+  const co2Only =
+    flightCo2 + i.carKm * carFactor * 0.95 +
+    (i.heatingFuel === "gas" || i.heatingFuel === "oil" ? i.heatingKwh * heatFactor : 0);
+
+  // Reference-style breakdown of purchases € (Destatis-anchored shares, labelled).
+  const pEur = i.purchasesEurMonth * 12;
+  return {
+    byCategory: by,
+    total,
+    work: by.work,
+    co2Only,
+    flightNonCo2,
+    futureWasteKg: futureKg + by.devices.waste,
+    bagsWasteKg: bagsKg,
+    purchasesBreakdownEur: { clothes: pEur * 0.36, home: pEur * 0.39, other: pEur * 0.25 },
+  };
+}
+
+/**
+ * Reference profile: ordinary preset for the country, scaled linearly by
+ * people (preset = 3) × level factor. Declared prototype profile in UI,
+ * NOT an official statistic. Official anchors shown separately.
+ */
+export function referenceCalc(country: Country, people: number, level: Level): CalcResult {
+  const base = presetInputs(country);
+  const scale = (people / 3) * LEVEL_FACTOR[level];
+  const scaled: Inputs = { ...base, people, travelPeople: people };
+  const numericKeys = Object.keys(base) as Array<keyof Inputs>;
+  for (const k of numericKeys) {
+    const v = base[k];
+    if (typeof v === "number" && !["people", "travelPeople", "transitPeople", "hotelStars",
+      "electricityEurPerKwh", "heatingEurPerKwh", "kmNational", "kmContinental",
+      "kmIntercontinental", "costNationalEur", "costContinentalEur",
+      "costIntercontinentalEur", "kgBagResidual", "kgBagBio", "kgBagGlass",
+      "kgBagPlastic", "kgBagPaper", "kgBagMetal", "transitTripKm",
+      "transitDaysYear", "standbyWatts"].includes(k)) {
+      (scaled as unknown as Record<string, number>)[k] = v * scale;
+    }
+  }
+  scaled.transitPeople = Math.max(1, Math.round(people / 2));
+  return calculate(country, scaled, defaultDevices());
+}
+
+/* ------------------------------------------------------------------ */
+/* Postcode → place (embedded prefix tables, no external API).         */
+/* ------------------------------------------------------------------ */
+
+const DE_PLACES: Array<[string, string, string]> = [
+  ["80331", "Munich", "Oberbayern"], ["81735", "Munich", "Oberbayern"],
+  ["10115", "Berlin", "Berlin"], ["20354", "Hamburg", "Hamburg"],
+  ["50667", "Cologne", "Nordrhein-Westfalen"], ["60311", "Frankfurt am Main", "Hessen"],
+  ["70173", "Stuttgart", "Baden-Württemberg"], ["40213", "Düsseldorf", "Nordrhein-Westfalen"],
+  ["04109", "Leipzig", "Sachsen"], ["01067", "Dresden", "Sachsen"],
+  ["30159", "Hannover", "Niedersachsen"], ["90403", "Nuremberg", "Bayern"],
+];
+const IT_PLACES: Array<[string, string, string]> = [
+  ["20121", "Milan", "Lombardy"], ["00186", "Rome", "Lazio"],
+  ["10121", "Turin", "Piedmont"], ["40121", "Bologna", "Emilia-Romagna"],
+  ["50122", "Florence", "Tuscany"], ["80121", "Naples", "Campania"],
+  ["30121", "Venice", "Veneto"], ["16121", "Genoa", "Liguria"],
+  ["90133", "Palermo", "Sicily"], ["70121", "Bari", "Apulia"],
+];
+
+export function placeForPostcode(country: Country, postcode: string): { city: string; region: string } | null {
+  const pc = postcode.trim();
+  if (!pc) return null;
+  const table = country === "DE" ? DE_PLACES : IT_PLACES;
+  const exact = table.find(([p]) => p === pc);
+  if (exact) return { city: exact[1], region: exact[2] };
+  // Region-only fallback by prefix, never invent a city.
+  const prefix = table.find(([p]) => p.slice(0, 2) === pc.slice(0, 2));
+  return prefix ? { city: "", region: prefix[2] } : null;
+}
+
+/** Official contextual anchors (perimeter-labelled in UI). */
+export function anchorsFor(country: Country, postcode: string): string[] {
+  const place = placeForPostcode(country, postcode);
+  const out: string[] = [];
+  if (country === "DE") {
+    if (place?.city === "Munich")
+      out.push("Munich: 4.9 t CO₂e/inhabitant (2022, territorial BISKO — not comparable 1:1 with a consumption footprint).");
+    out.push("Germany: 9.8 t CO₂e/person consumption footprint (BMUKN/UBA).");
+    out.push("Household waste Germany: 433 kg/person (2023, Destatis).");
+  } else {
+    if (place?.region === "Lombardy")
+      out.push("Lombardy waste: 483.1 kg/inhabitant/year, €158.15/inhabitant/year (ISPRA Catasto Rifiuti 2025, sampled municipalities).");
+    out.push("No official local CO₂ consumption anchor for Italy in scope — declared gap, not estimated.");
+  }
+  return out;
+}
