@@ -4,9 +4,14 @@
  * Three states, never mixed:
  * - Scan = reality (inputs). Only the user edits it.
  * - What if… = simulation. Never writes to the scan.
- * - Promise = commitment. Baseline frozen at declaration; quarterly
- *   check-ins ask what really changed; after 12 months the current scan is
- *   compared with the frozen baseline. The app never rewrites the scan.
+ * - Promise = commitment. The baseline frozen at declaration is dated
+ *   history only: promise totals in review/charts are ALWAYS recalculated
+ *   from the current scan + committed moves (same engine as What if…,
+ *   see promiseView in flow.ts). Bug 2026-12-29: frozen baseline + frozen
+ *   effects made Promise 4,718 vs Now 4,772 while the same moves in the
+ *   scenario gave 2,228 — numbers looked random. Quarterly check-ins ask
+ *   what really changed; the verdict compares promised (declared baseline)
+ *   with reduced (baseline - current scan), both labelled.
  */
 import type { CategoryId, Triple } from "./model";
 import { zeroTriple } from "./model";
@@ -25,7 +30,7 @@ export interface PromiseActionSnapshot {
 
 export interface PromiseHistoryEntry {
   at: string; // ISO date
-  kind: "created" | "added" | "removed" | "checkin" | "compensation" | "modified";
+  kind: "created" | "added" | "removed" | "checkin" | "compensation" | "modified" | "baseline";
   detail: string; // action id or quarter key
 }
 
@@ -112,7 +117,9 @@ export function createPromise(
   };
 }
 
-/** Declared target: absolute reduction (positive) + % of baseline, per ledger. */
+/** Declared target at declaration: snapshot effects summed, % of the
+ *  declared baseline. Historical reference for checkpoints — review totals
+ *  are recalculated from the current scan instead (promiseView). */
 export function promiseTarget(p: PromiseState): { absolute: Triple; pct: Triple } {
   const absolute = zeroTriple();
   for (const a of p.actions) {
@@ -129,25 +136,50 @@ export function promiseTarget(p: PromiseState): { absolute: Triple; pct: Triple 
   };
 }
 
-/** Projected totals if the promise is kept: baseline + frozen effects, floored at 0 per ledger. */
-export function promiseProjectedTotal(p: PromiseState): Triple {
-  const t = { ...p.baselineTotal };
-  for (const a of p.actions) {
-    t.co2e += a.effect.co2e;
-    t.waste += a.effect.waste;
+/**
+ * Has the scan (or the factors) moved since declaration? Compares the
+ * frozen baseline with the current scan totals/categories. When true the
+ * UI says so plainly and offers an explicit re-declaration; the baseline
+ * itself never moves silently.
+ */
+export function baselineChanged(
+  p: PromiseState, currentTotal: Triple,
+  currentByCategory?: Record<CategoryId, Triple>,
+): boolean {
+  if (Math.abs(p.baselineTotal.co2e - currentTotal.co2e) > 0.5) return true;
+  if (Math.abs(p.baselineTotal.waste - currentTotal.waste) > 0.5) return true;
+  if (currentByCategory) {
+    for (const cat of Object.keys(currentByCategory) as CategoryId[]) {
+      const base = p.baselineByCategory[cat];
+      if (!base) continue;
+      if (Math.abs(base.co2e - currentByCategory[cat].co2e) > 0.5) return true;
+      if (Math.abs(base.waste - currentByCategory[cat].waste) > 0.5) return true;
+    }
   }
-  return { co2e: Math.max(0, t.co2e), waste: Math.max(0, t.waste) };
+  return false;
 }
 
-export function promiseProjectedByCategory(p: PromiseState): Record<CategoryId, Triple> {
-  const out = JSON.parse(JSON.stringify(p.baselineByCategory)) as Record<CategoryId, Triple>;
-  for (const a of p.actions) {
-    const c = out[a.category];
-    if (!c) continue;
-    c.co2e = Math.max(0, c.co2e + a.effect.co2e);
-    c.waste = Math.max(0, c.waste + a.effect.waste);
-  }
-  return out;
+/**
+ * Explicit re-declaration ("Update the baseline to now"): the baseline
+ * becomes the current scan, action snapshots are refreshed to their
+ * current marginals, the 12 months restart, history is kept (including
+ * the old baseline in the entry detail). Never called silently.
+ */
+export function redeclarePromise(
+  p: PromiseState, at: string,
+  baselineTotal: Triple, baselineByCategory: Record<CategoryId, Triple>,
+  actions: PromiseActionSnapshot[],
+): PromiseState {
+  const next: PromiseState = JSON.parse(JSON.stringify(p)) as PromiseState;
+  const detail = `${Math.round(p.baselineTotal.co2e)}->${Math.round(baselineTotal.co2e)}`;
+  next.createdAt = at;
+  next.deadline = promiseDeadline(at);
+  next.baselineTotal = { ...baselineTotal };
+  next.baselineByCategory = JSON.parse(JSON.stringify(baselineByCategory)) as Record<CategoryId, Triple>;
+  next.actions = actions.map((a) => ({ ...a, effect: { ...a.effect } }));
+  next.checkins = {};
+  next.history = [...next.history, { at, kind: "baseline", detail }];
+  return next;
 }
 
 /** Add/remove an action after declaration; baseline never moves, history records it. */
@@ -189,6 +221,11 @@ export interface PromiseVerdict {
   promised: Triple; // absolute reduction promised (positive)
   actual: Triple; // baseline - current scan (positive = reduced)
   keptPct: Triple; // actual / promised, % (0 when nothing promised in that ledger)
+  /** Scan/factors moved since declaration: promised and actual sit on
+   *  different bases and the UI must say so, never mix them silently. */
+  scanChanged: boolean;
+  baselineTotal: Triple; // frozen at declaration (history)
+  currentTotal: Triple; // current scan
   actions: Array<{ id: string; status: CheckinStatus | "unknown" }>;
 }
 
@@ -204,6 +241,9 @@ export function promiseVerdict(p: PromiseState, currentTotal: Triple, today: str
   const lastQuarter = quarters[quarters.length - 1];
   return {
     due: today >= promiseDeadline(p.createdAt),
+    scanChanged: baselineChanged(p, currentTotal),
+    baselineTotal: { ...p.baselineTotal },
+    currentTotal: { ...currentTotal },
     promised: absolute,
     actual,
     keptPct: {

@@ -18,7 +18,7 @@ import {
 import {
   STEPS, Step, addFreeCompensation, commitScenario, compensationFocus, compensationLines,
   compensationPresets, compensationTotals, draftSummary, freeCompensationLines,
-  includedCompensationLines, markCompensate, migrateDraft, nextCheckpoint, pruneInvalidDraft,
+  includedCompensationLines, markCompensate, migrateDraft, nextCheckpoint, promiseView, pruneInvalidDraft, redeclareBaseline,
   removeFreeCompensation, scenarioActionIds, setCompensationChoice, setTrainTrips, snapshotFor,
   toPromiseCompensations, toggleTry, unmarkCompensate,
 } from "@/lib/flow";
@@ -27,7 +27,7 @@ import { LogoMark } from "./Logo";
 import { ChartSeries, NOT_MODELLED, Register, absoluteStacked, buildChartRows, compensationResidual } from "@/lib/chart";
 import {
   addMonths, checkinDates, createPromise, migratePromise, promiseDeadline,
-  promiseProjectedByCategory, promiseProjectedTotal, promiseTarget, promiseVerdict,
+  promiseTarget, promiseVerdict,
   recordCheckin,
 } from "@/lib/promise";
 import { ServiceDef, servicesFor } from "@/lib/services";
@@ -984,7 +984,6 @@ export default function ImpactApp() {
   const top = topMoves(state, benchmark.total);
   const allActions = [...buildActions(state)].sort(
     (a, b) => actionScore(b, benchmark.total) - actionScore(a, benchmark.total));
-  const selectedIds = state.planSelected.filter((id) => buildActions(state).some((a) => a.id === id));
   const divisor = scope === "person" ? Math.max(1, i.people) : 1;
   const periodFactor = period === "month" ? 1 / 12 : 1;
 
@@ -1007,9 +1006,14 @@ export default function ImpactApp() {
     co2e: Math.max(0, calc.total.co2e + scenarioSums.co2e),
     waste: Math.max(0, calc.total.waste + scenarioSums.waste),
   };
-  const draftIds = selectedIds;
-  const draftByCat = simulatedByCategory(state, calc.byCategory, draftIds);
-  const draftSums = planSums(state, draftIds);
+  // Promise numbers ALWAYS recalculated from the current scan + committed
+  // moves (promiseView, same engine as the scenario). The frozen baseline
+  // is dated history only — never a silent calculation base.
+  const pView = promiseView(state);
+  const draftIds = pView.ids;
+  const draftByCat = pView.byCategory;
+  const draftSums = pView.sums;
+  const promiseMarginals = marginalEffects(state, draftIds);
   const promise = state.promise;
   const declarePromise = () => {
     const marginals = marginalEffects(state, draftIds);
@@ -1669,6 +1673,17 @@ export default function ImpactApp() {
             ) : (
               <p className="small muted">{T("promiseTopNote")} {T("promiseDuration")} <b>{promiseDeadline(today)}</b></p>
             )}
+            {promise && pView.scanChanged && pView.baselineTotal && (
+              <div className="comp-focus" role="status" data-testid="scan-changed-banner">
+                <b>{T("scanChangedBanner")
+                  .replace("{base}", fmt(lang, pView.baselineTotal.co2e))
+                  .replace("{now}", fmt(lang, calc.total.co2e))}</b>
+                <p className="small" style={{ margin: "6px 0" }}>{T("updateBaselineNote")}</p>
+                <button className="btn small" onClick={() => patch((st) => redeclareBaseline(st, today))}>
+                  {T("updateBaseline")} →
+                </button>
+              </div>
+            )}
             {promiseEmpty ? (
               <>
                 <h3 style={{ margin: "10px 0 4px" }}>{T("promiseStillEmpty")}</h3>
@@ -1700,21 +1715,20 @@ export default function ImpactApp() {
             ) : (
             <>
             <AbsSummary
-              now={promise ? promise.baselineTotal : calc.total}
-              next={promise ? promiseProjectedTotal(promise)
-                : { co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) }}
+              now={calc.total}
+              next={pView.total}
               reference={benchmark.total}
-              nowLabel={promise ? T("seriesBaseline") : T("seriesNow")} nextLabel={T("seriesPromise")} />
-            <ComparisonChart focusId="promise" vsFirstLabel={promise ? `vs ${T("seriesBaseline")}` : T("vsNow")}
+              nowLabel={T("seriesNow")} nextLabel={T("seriesPromise")} />
+            <ComparisonChart focusId="promise" vsFirstLabel={T("vsNow")}
               series={promise ? [
-                { id: "baseline", label: T("seriesBaseline"), color: "#457b9d", byCategory: promise.baselineByCategory, total: promise.baselineTotal },
                 { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
-                { id: "promise", label: T("seriesPromise"), color: "#84cc16", byCategory: promiseProjectedByCategory(promise), total: promiseProjectedTotal(promise) },
+                { id: "promise", label: T("seriesPromise"), color: "#84cc16", byCategory: pView.byCategory, total: pView.total },
+                { id: "baseline", label: T("baselineAtDeclaration").replace("{date}", promise.createdAt), color: "#457b9d", byCategory: promise.baselineByCategory, total: promise.baselineTotal },
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ] : [
                 { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
                 { id: "promise", label: T("seriesPromise"), color: "#84cc16", byCategory: draftByCat,
-                  total: { co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) } },
+                  total: pView.total },
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ]}
             />
@@ -1725,29 +1739,39 @@ export default function ImpactApp() {
           {promiseEmpty ? null : (
             <div className="card">
               <h3 style={{ marginTop: 0 }}>{T("promiseGoal")}{promise ? ` (${promise.deadline})` : ""}</h3>
-              {promise && promiseTargetNow ? (
-                <p style={{ fontSize: 18 }}>
-                  −{fmt(lang, promiseTargetNow.absolute.co2e)} kg CO₂e (−{Math.round(promiseTargetNow.pct.co2e)}%) ·{" "}
-                  −{fmt(lang, promiseTargetNow.absolute.waste)} kg (−{Math.round(promiseTargetNow.pct.waste)}%)
-                </p>
-              ) : (
-                <p style={{ fontSize: 18 }}>
-                  −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e (−{calc.total.co2e ? Math.round(Math.abs(draftSums.co2e) / calc.total.co2e * 100) : 0}%) ·{" "}
-                  −{fmt(lang, Math.abs(draftSums.waste))} kg (−{calc.total.waste ? Math.round(Math.abs(draftSums.waste) / calc.total.waste * 100) : 0}%)
-                </p>
+              <p style={{ fontSize: 18 }}>
+                −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e (−{calc.total.co2e ? Math.round(Math.abs(draftSums.co2e) / calc.total.co2e * 100) : 0}%) ·{" "}
+                −{fmt(lang, Math.abs(draftSums.waste))} kg (−{calc.total.waste ? Math.round(Math.abs(draftSums.waste) / calc.total.waste * 100) : 0}%)
+              </p>
+              {promise && promiseTargetNow && pView.scanChanged && (
+                <p className="small muted">{T("declaredTargetNote")
+                  .replace("{date}", promise.createdAt)
+                  .replace("{kg}", fmt(lang, promiseTargetNow.absolute.co2e))
+                  .replace("{nowKg}", fmt(lang, Math.abs(draftSums.co2e)))}</p>
               )}
               <h4>{T("promiseActions")} ({summary.doIt})</h4>
               {chosenActs.length ? (
                 <ul>
-                  {(promise ? promise.actions : chosenActs.map((a) => ({ id: a.id, effect: a.effect }))).map((a) => (
-                    <li key={a.id} style={{ marginBottom: 6 }}>
-                      <b>{actionTitle(a.id)}</b>{" "}
-                      <span className="muted small">
-                        {a.effect.co2e < -1 ? `−${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e ` : ""}
-                        {a.effect.waste < -1 ? `−${fmt(lang, Math.abs(a.effect.waste))} kg` : ""}
-                      </span>
-                    </li>
-                  ))}
+                  {chosenActs.map((a) => {
+                    const eff = promiseMarginals.get(a.id) ?? a.effect;
+                    return (
+                      <li key={a.id} style={{ marginBottom: 6 }}>
+                        <b>{actionTitle(a.id)}</b>{" "}
+                        <span className="muted small">
+                          {eff.co2e < -1 ? `−${fmt(lang, Math.abs(eff.co2e))} kg CO₂e ` : ""}
+                          {eff.waste < -1 ? `−${fmt(lang, Math.abs(eff.waste))} kg` : ""}
+                        </span>
+                      </li>
+                    );
+                  })}
+                  {promise && promise.actions
+                    .filter((a) => !draftIds.includes(a.id) && !state.cantDo[a.id])
+                    .map((a) => (
+                      <li key={a.id} style={{ marginBottom: 6 }}>
+                        <b>{actionTitle(a.id)}</b>{" "}
+                        <span className="muted small">{T("actionNoLonger")}</span>
+                      </li>
+                    ))}
                 </ul>
               ) : <p className="muted">{T("promiseEmpty")}</p>}
               <h4>{T("promisedComp")}</h4>
@@ -1772,9 +1796,9 @@ export default function ImpactApp() {
               <p className="small muted">{T("separateAccount")}</p>
               <table className="src"><tbody>
                 <tr><td>{T("gross")}</td><td>{fmt(lang, calc.total.co2e)} kg CO₂e{T("unitPerYear")}</td></tr>
-                <tr><td>{T("reductions")}</td><td>−{fmt(lang, promiseTargetNow?.absolute.co2e ?? Math.abs(draftSums.co2e))} kg{T("unitPerYear")}</td></tr>
+                <tr><td>{T("reductions")}</td><td>−{fmt(lang, Math.abs(draftSums.co2e))} kg{T("unitPerYear")}</td></tr>
                 <tr><td>{T("contributions")}</td><td>{fmt(lang, contributionsKg)} kg{T("unitPerYear")}</td></tr>
-                <tr><td>{T("residue")}</td><td>{fmt(lang, Math.max(0, calc.total.co2e - contributionsKg))} kg{T("unitPerYear")}</td></tr>
+                <tr><td>{T("residue")}</td><td>{fmt(lang, Math.max(0, pView.total.co2e - contributionsKg))} kg{T("unitPerYear")}</td></tr>
               </tbody></table>
               <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
                 <button className="btn small ghost" onClick={() => goTab("whatif")}>{T("editInWhatif")}</button>
@@ -1800,6 +1824,7 @@ export default function ImpactApp() {
                     h.kind === "added" ? "histAdded" :
                     h.kind === "removed" ? "histRemoved" :
                     h.kind === "compensation" ? "histCompensation" :
+                    h.kind === "baseline" ? "histBaseline" :
                     h.kind === "modified" ? "histModified" : "histCheckin")}: {h.detail}</li>
                 ))}
               </ul>
@@ -1897,7 +1922,9 @@ export default function ImpactApp() {
           <LeversChart
             series={[
               { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
-              { id: "scenario", label: T("seriesScenario"), color: "#84cc16", byCategory: scenarioByCat, total: scenarioTotal },
+              draftIds.length > 0
+                ? { id: "scenario", label: T("seriesPromise"), color: "#84cc16", byCategory: pView.byCategory, total: pView.total }
+                : { id: "scenario", label: T("seriesScenario"), color: "#84cc16", byCategory: scenarioByCat, total: scenarioTotal },
               { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
             ]}
             compensatedKg={compTotals.co2eKg}
@@ -2175,6 +2202,13 @@ export default function ImpactApp() {
 
               <div className="card">
                 <h3 style={{ marginTop: 0 }}>{promiseVerdictNow.due ? T("promiseVerdictFinal") : T("promiseVerdict")}</h3>
+                {promiseVerdictNow.scanChanged && (
+                  <p className="small" role="status" data-testid="verdict-scan-changed">
+                    {T("verdictScanChanged")
+                      .replace("{base}", fmt(lang, promiseVerdictNow.baselineTotal.co2e))
+                      .replace("{now}", fmt(lang, promiseVerdictNow.currentTotal.co2e))}
+                  </p>
+                )}
                 <table className="src"><tbody>
                   <tr><td>{T("promisedReduction")}</td>
                     <td>−{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} kg</td></tr>

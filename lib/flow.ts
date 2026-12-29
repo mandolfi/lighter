@@ -7,13 +7,15 @@
  * never edits choices; it reviews and declares. Scan = reality, never
  * written here. Compensations live in a separate account, never subtracted.
  */
-import type { AppState, FreeCompensation } from "./model";
+import type { AppState, CategoryId, FreeCompensation, Triple } from "./model";
+import { calculate } from "./model";
 import {
   COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg, compensationCostUsd,
-  isTrainVariantId, marginalEffects,
+  isTrainVariantId, marginalEffects, planSums, simulatedByCategory,
 } from "./actions";
 import {
-  PromiseActionSnapshot, PromiseCompensation, checkinDates, modifyPromise, updatePromiseAction,
+  PromiseActionSnapshot, PromiseCompensation, baselineChanged, checkinDates,
+  modifyPromise, redeclarePromise, updatePromiseAction,
 } from "./promise";
 
 export type Step = "scan" | "report" | "whatif" | "levers" | "promise" | "checkpoints";
@@ -427,4 +429,82 @@ export function migrateDraft(state: AppState): AppState {
 export function nextCheckpoint(state: AppState, today: string): string | null {
   if (!state.promise) return null;
   return checkinDates(state.promise).find((d) => d >= today) ?? null;
+}
+
+/** Committed moves: declared promise actions, else the draft selection.
+ *  Only moves that still exist on the current scan count in the engine. */
+export function committedActionIds(state: AppState): string[] {
+  const valid = new Set(buildActions(state).map((a) => a.id));
+  const ids = state.promise
+    ? state.promise.actions.map((a) => a.id)
+    : state.planSelected;
+  return [...new Set(ids)].filter((id) => valid.has(id) && !state.cantDo[id]);
+}
+
+export interface PromiseView {
+  ids: string[];
+  /** Recalculated delta of the committed moves on the CURRENT scan. */
+  sums: Triple;
+  /** Current scan + committed moves, final-state recalculation. */
+  total: Triple;
+  byCategory: Record<CategoryId, Triple>;
+  /** Frozen baseline at declaration — dated history, never a calc base. */
+  baselineTotal: Triple | null;
+  baselineByCategory: Record<CategoryId, Triple> | null;
+  /** Current scan minus frozen baseline (null without a declaration). */
+  baselineDelta: Triple | null;
+  /** Scan/factors moved since declaration. */
+  scanChanged: boolean;
+}
+
+/**
+ * THE promise numbers, everywhere (review, charts, levers residual):
+ * current scan + committed moves through the exact scenario engine
+ * (planSums / simulatedByCategory). Invariant: committed moves = tried
+ * moves => promise total/categories = scenario total/categories.
+ * Bug 2026-12-29: frozen baseline + frozen effects drifted from Now.
+ */
+export function promiseView(state: AppState): PromiseView {
+  const calc = calculate(state.country, state.inputs, state.devices);
+  const ids = committedActionIds(state);
+  const sums = planSums(state, ids);
+  const p = state.promise;
+  return {
+    ids,
+    sums,
+    total: {
+      co2e: Math.max(0, calc.total.co2e + sums.co2e),
+      waste: Math.max(0, calc.total.waste + sums.waste),
+    },
+    byCategory: simulatedByCategory(state, calc.byCategory, ids),
+    baselineTotal: p ? { ...p.baselineTotal } : null,
+    baselineByCategory: p
+      ? JSON.parse(JSON.stringify(p.baselineByCategory)) as Record<CategoryId, Triple>
+      : null,
+    baselineDelta: p ? {
+      co2e: calc.total.co2e - p.baselineTotal.co2e,
+      waste: calc.total.waste - p.baselineTotal.waste,
+    } : null,
+    scanChanged: p ? baselineChanged(p, calc.total, calc.byCategory) : false,
+  };
+}
+
+/**
+ * Explicit "Update the baseline to now" (re-declaration): baseline becomes
+ * the current scan, snapshots refresh to current marginals, 12 months
+ * restart, history kept. The only way the baseline ever moves.
+ */
+export function redeclareBaseline(state: AppState, today: string): AppState {
+  const s = clone(state);
+  if (!s.promise) return s;
+  const calc = calculate(s.country, s.inputs, s.devices);
+  const ids = committedActionIds(s);
+  const marginals = marginalEffects(s, ids);
+  const acts = buildActions(s).filter((a) => ids.includes(a.id));
+  s.promise = redeclarePromise(
+    s.promise, today, calc.total, calc.byCategory,
+    acts.map((a) => snapshotFor(a, marginals.get(a.id) ?? a.effect)),
+  );
+  syncPromiseCompensations(s, today);
+  return s;
 }
