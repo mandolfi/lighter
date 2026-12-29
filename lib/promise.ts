@@ -22,14 +22,26 @@ export interface PromiseActionSnapshot {
 
 export interface PromiseHistoryEntry {
   at: string; // ISO date
-  kind: "created" | "added" | "removed" | "checkin";
+  kind: "created" | "added" | "removed" | "checkin" | "compensation";
   detail: string; // action id or quarter key
+}
+
+/** Compensation chosen in Other levers, frozen into the promise (separate account). */
+export interface PromiseCompensation {
+  actionId: string;
+  providerId: string;
+  register: "co2e" | "waste";
+  kg: number;
+  eurPerKg: number | null; // verified unit price, null = price on site
+  costEur: number | null;
 }
 
 export interface PromiseState {
   createdAt: string; // ISO date
   deadline: string; // ISO date, 12 months after declaration
   actions: PromiseActionSnapshot[];
+  /** Compensations included at declaration (separate account, never subtracted). */
+  compensations?: PromiseCompensation[];
   baselineTotal: Triple;
   baselineByCategory: Record<CategoryId, Triple>;
   /** quarterKey (ISO date of check-in) -> actionId -> status */
@@ -81,11 +93,13 @@ export function createPromise(
   actions: PromiseActionSnapshot[],
   baselineTotal: Triple,
   baselineByCategory: Record<CategoryId, Triple>,
+  compensations: PromiseCompensation[] = [],
 ): PromiseState {
   return {
     createdAt,
     deadline: promiseDeadline(createdAt),
     actions: actions.map((a) => ({ ...a, effect: { ...a.effect } })),
+    compensations: compensations.map((c) => ({ ...c })),
     baselineTotal: { ...baselineTotal },
     baselineByCategory: JSON.parse(JSON.stringify(baselineByCategory)) as Record<CategoryId, Triple>,
     checkins: {},

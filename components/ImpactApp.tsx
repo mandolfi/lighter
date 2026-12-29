@@ -12,19 +12,26 @@ import {
 } from "@/lib/model";
 import { deviceContributors } from "@/lib/helper";
 import {
-  ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, alreadyDone, buildActions,
-  compensationCostKg, otherMoves, planSums, simulatedByCategory, topMoves,
+  ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, actionScore, alreadyDone, buildActions,
+  compensationCostKg, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
+import {
+  STEPS, Step, chooseCompensate, chooseDoIt, compensationLines, draftSummary,
+  includedCompensationLines, migrateDraft, nextCheckpoint, setCompensationChoice,
+  toPromiseCompensations, toggleTry,
+} from "@/lib/flow";
+import { InstallButton } from "./InstallButton";
+import { LogoMark } from "./Logo";
 import { ChartSeries, Register, buildChartRows, compositionShares } from "@/lib/chart";
 import {
-  checkinDates, createPromise, migratePromise, modifyPromise, promiseDeadline,
+  addMonths, checkinDates, createPromise, migratePromise, promiseDeadline,
   promiseProjectedByCategory, promiseProjectedTotal, promiseTarget, promiseVerdict,
   recordCheckin,
 } from "@/lib/promise";
 import { servicesFor, sortServicesByExcess } from "@/lib/services";
 import { LangSwitch } from "./Landing";
 
-type Tab = "scan" | "results" | "plan" | "whatif" | "services" | "sources";
+type Tab = Step | "sources";
 
 
 function sanitise(parsed: unknown): AppState | null {
@@ -62,6 +69,9 @@ function sanitise(parsed: unknown): AppState | null {
     // Older exports have no scenario/promise: default them, never break import.
     if (!Array.isArray(merged.scenarioSelected)) merged.scenarioSelected = [];
     if (!Array.isArray(merged.planSelected)) merged.planSelected = [];
+    if (!merged.compensationChoices || typeof merged.compensationChoices !== "object") merged.compensationChoices = {};
+    if (!merged.cantDo || typeof merged.cantDo !== "object") merged.cantDo = {};
+    if (!merged.contributions || typeof merged.contributions !== "object") merged.contributions = {};
     const pr = merged.promise as { actions?: unknown; baselineTotal?: unknown; createdAt?: unknown; deadline?: unknown } | null;
     if (!pr || !Array.isArray(pr.actions) || !pr.baselineTotal
       || typeof pr.createdAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pr.createdAt)
@@ -71,7 +81,7 @@ function sanitise(parsed: unknown): AppState | null {
       // Saved/imported promises from the old 31-Dec rule move to start + 12 months.
       merged.promise = merged.promise ? migratePromise(merged.promise) : null;
     }
-    return merged;
+    return migrateDraft(merged);
   } catch { return null; }
 }
 
@@ -90,7 +100,6 @@ interface CtxValue {
   register: Register;
   setRegister: (r: Register) => void;
   goTab: (t: Tab) => void;
-  addToPromise: (a: CoachAction) => void;
   patch: (fn: (s: AppState) => AppState) => void;
   setInput: <K extends keyof Inputs>(key: K, value: Inputs[K]) => void;
   update: (next: AppState, save?: boolean) => void;
@@ -323,25 +332,25 @@ function WhyHelper({ cat }: { cat: CategoryId }) {
   );
 }
 
-/* ---------- action card ---------- */
-function ActionCard({ a, rank, variant = "results" }: {
-  a: CoachAction; rank?: number; variant?: "results" | "whatif" | "promise";
+/* ---------- action card: choosing happens ONLY in What if… ---------- */
+function ActionCard({ a, rank, variant = "report" }: {
+  a: CoachAction; rank?: number; variant?: "report" | "whatif";
 }) {
-  const { state, T, lang, patch, addToPromise } = useContext(Ctx)!;
-  const isCant = !!state.cantDo[a.id];
+  const { state, T, lang, patch, goTab } = useContext(Ctx)!;
+  const today = new Date().toISOString().slice(0, 10);
+  const isComp = !!state.cantDo[a.id];
   const inScenario = state.scenarioSelected.includes(a.id);
-  const inPromise = state.promise
+  const chosen = state.promise
     ? state.promise.actions.some((x) => x.id === a.id)
     : state.planSelected.includes(a.id);
   const titleKey = a.id.startsWith("swap-") ? `swap_${a.id.slice(5)}` : `act_${a.id}`;
   const how = howSteps(lang, a.id);
-  const residualCo2 = Math.abs(a.effect.co2e);
-  const residualWaste = Math.abs(a.effect.waste);
-  const chosen = state.contributions[a.id];
   return (
-    <div className="action">
+    <div className={`action${chosen ? " chosen" : ""}${isComp ? " compensate" : ""}`}>
       <h4>{rank ? `${rank}. ` : ""}{T(titleKey)}{" "}
         <span className="chip" style={{ background: "var(--paper2)" }}>{T("effort" + a.effort[0].toUpperCase() + a.effort.slice(1))}</span>
+        {chosen && <span className="chip role-reduce">{T("doingIt")}</span>}
+        {isComp && <span className="chip role-compensate">{T("compensateIt")}</span>}
       </h4>
       <div className="effect-chips">
         <span>{a.effect.eur < -1 ? `−${fmtEur(lang, Math.abs(a.effect.eur))}${T("perYear")}` : `€ — ${T("notModelled")}`}</span>
@@ -359,61 +368,31 @@ function ActionCard({ a, rank, variant = "results" }: {
       <b className="small">{T("howTo")}</b>
       <ul>{how.map((h, idx) => <li key={idx}>{h}</li>)}</ul>
       <p className="small">{T("helpsYou")}: <a href={a.enabler.url} target="_blank" rel="noreferrer">{a.enabler.name} ↗</a></p>
-      <div className="row">
-        {variant === "whatif" && (
-          <button className="btn small olive" aria-pressed={inScenario}
-            onClick={() => patch((s) => {
-              // Simulation only: scenario selection never touches scan inputs.
-              s.scenarioSelected = inScenario
-                ? s.scenarioSelected.filter((x) => x !== a.id)
-                : [...s.scenarioSelected, a.id];
-              return s;
-            })}>
-            {inScenario ? T("removeScenario") : T("tryScenario")}
-          </button>
-        )}
-        <button className="btn small ghost" aria-pressed={inPromise}
-          onClick={() => addToPromise(a)}>
-          {inPromise ? T("inPromise") : T("addToPromise")}
-        </button>
-        {!isCant ? (
-          <button className="btn small ghost" onClick={() => patch((s) => {
-            s.cantDo[a.id] = true;
-            s.planSelected = s.planSelected.filter((x) => x !== a.id);
-            s.scenarioSelected = s.scenarioSelected.filter((x) => x !== a.id);
-            return s;
-          })}>{T("cantDo")}</button>
-        ) : (
-          <button className="btn small ghost" onClick={() => patch((s) => { delete s.cantDo[a.id]; return s; })}>{T("retry")}</button>
-        )}
-      </div>
-      {isCant && (
-        <div className="info">
-          <b>{T("cantCompensate")}</b>
-          <p className="small">{T("compNote")}</p>
-          {residualCo2 > 1 && COMP_PROVIDERS.filter((p) => p.register === "co2e").map((p) => {
-            const cost = compensationCostKg(p, residualCo2);
-            return (
-              <div key={p.id} className="row" style={{ justifyContent: "space-between" }}>
-                <span><a href={p.url} target="_blank" rel="noreferrer">{p.name} ↗</a> · {fmt(lang, residualCo2)} kg CO₂e · {T("compNote_" + p.id)}</span>
-                <span>
-                  <b>{cost == null ? T("priceOnSite") : `${fmtEur(lang, cost)} (${T("estimate")})`}</b>{" "}
-                  {chosen === residualCo2 ? (
-                    <button className="btn small ghost" onClick={() => patch((s) => { delete s.contributions[a.id]; return s; })}>{T("removeContribution")}</button>
-                  ) : (
-                    <button className="btn small" onClick={() => patch((s) => { s.contributions[a.id] = residualCo2; return s; })}>{T("chooseContribution")}</button>
-                  )}
-                </span>
-              </div>
-            );
-          })}
-          {residualWaste > 1 && COMP_PROVIDERS.filter((p) => p.register === "waste").map((p) => (
-            <div key={p.id} className="row" style={{ justifyContent: "space-between" }}>
-              <span><a href={p.url} target="_blank" rel="noreferrer">{p.name} ↗</a> · {fmt(lang, residualWaste)} kg · {T("compNote_" + p.id)}</span>
-              <b>{fmtEur(lang, compensationCostKg(p, residualWaste) ?? 0)} ({T("estimate")})</b>
-            </div>
-          ))}
+      {variant === "report" ? (
+        <div className="row">
+          <button className="btn small ghost" onClick={() => goTab("whatif")}>{T("tryInWhatif")}</button>
         </div>
+      ) : (
+        <>
+          <div className="row">
+            <button className={`btn small ${chosen ? "" : "olive"}`} aria-pressed={chosen}
+              onClick={() => patch((s) => chooseDoIt(s, a, today))}>
+              {chosen ? T("doingIt") : T("doIt")}
+            </button>
+            <button className={`btn small ${isComp ? "" : "ghost"}`} aria-pressed={isComp}
+              onClick={() => patch((s) => chooseCompensate(s, a, today))}>
+              {T("compensateIt")}
+            </button>
+            {!chosen && !isComp && (
+              <button className="btn small ghost" aria-pressed={inScenario}
+                onClick={() => patch((s) => toggleTry(s, a.id))}>
+                {inScenario ? T("removeScenario") : T("tryScenario")}
+              </button>
+            )}
+          </div>
+          <p className="small muted" style={{ marginBottom: 0 }}>{T("compensateSub")}</p>
+          {isComp && <p className="info" style={{ marginBottom: 0 }}>🤝 {T("compensateMarked")}</p>}
+        </>
       )}
     </div>
   );
@@ -535,8 +514,6 @@ export default function ImpactApp() {
   const [preset, setPreset] = useState<"DE" | "IT" | "custom">("DE");
   const [register, setRegister] = useState<Register>("co2e");
   const [openCat, setOpenCat] = useState<CategoryId | null>(null);
-  const [confirmScenarioToPromise, setConfirmScenarioToPromise] = useState(false);
-  const [scenarioAdded, setScenarioAdded] = useState(false);
   const suppressSave = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -546,6 +523,8 @@ export default function ImpactApp() {
   /* eslint-disable react-hooks/set-state-in-effect -- restore device-saved state after hydration */
   useEffect(() => {
     try {
+      const step = new URLSearchParams(window.location.search).get("step");
+      if (step && (STEPS as string[]).includes(step)) setTab(step as Step);
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const restored = sanitise(JSON.parse(raw));
@@ -595,10 +574,9 @@ export default function ImpactApp() {
   /* ---------- render ---------- */
   const i = state.inputs;
   const top = topMoves(state, benchmark.total);
-  const others = otherMoves(state, benchmark.total);
+  const allActions = [...buildActions(state)].sort(
+    (a, b) => actionScore(b, benchmark.total) - actionScore(a, benchmark.total));
   const selectedIds = state.planSelected.filter((id) => buildActions(state).some((a) => a.id === id));
-  const sums = planSums(state, selectedIds.length ? selectedIds : top.map((a) => a.id));
-  const contributionsKg = Object.values(state.contributions).reduce((a, b) => a + b, 0);
   const divisor = scope === "person" ? Math.max(1, i.people) : 1;
   const periodFactor = period === "month" ? 1 / 12 : 1;
 
@@ -614,7 +592,9 @@ export default function ImpactApp() {
 
   /* ----- scenario (simulation) & promise (commitment): scan never touched ----- */
   const today = new Date().toISOString().slice(0, 10);
-  const scenarioIds = state.scenarioSelected.filter((id) => buildActions(state).some((a) => a.id === id));
+  const scenarioIds = [...new Set([...state.scenarioSelected, ...selectedIds,
+    ...(state.promise?.actions.map((a) => a.id) ?? [])])]
+    .filter((id) => !state.cantDo[id] && buildActions(state).some((a) => a.id === id));
   const scenarioByCat = simulatedByCategory(state, calc.byCategory, scenarioIds);
   const scenarioSums = planSums(state, scenarioIds);
   const scenarioTotal: Triple = {
@@ -622,40 +602,10 @@ export default function ImpactApp() {
     co2e: Math.max(0, calc.total.co2e + scenarioSums.co2e),
     waste: Math.max(0, calc.total.waste + scenarioSums.waste),
   };
-  const draftIds = selectedIds.length ? selectedIds : top.map((a) => a.id);
+  const draftIds = selectedIds;
   const draftByCat = simulatedByCategory(state, calc.byCategory, draftIds);
   const draftSums = planSums(state, draftIds);
   const promise = state.promise;
-  const addToPromise = (a: CoachAction) => {
-    patch((s) => {
-      if (s.promise) {
-        const exists = s.promise.actions.some((x) => x.id === a.id);
-        s.promise = exists
-          ? modifyPromise(s.promise, today, undefined, a.id)
-          : modifyPromise(s.promise, today, { id: a.id, category: a.category, effect: a.effect });
-      } else {
-        s.planSelected = s.planSelected.includes(a.id)
-          ? s.planSelected.filter((x) => x !== a.id)
-          : [...s.planSelected, a.id];
-      }
-      return s;
-    });
-  };
-  const addScenarioToPromise = () => {
-    const acts = buildActions(state).filter((a) => scenarioIds.includes(a.id));
-    patch((s) => {
-      if (s.promise) {
-        for (const a of acts) {
-          s.promise = modifyPromise(s.promise, today, { id: a.id, category: a.category, effect: a.effect });
-        }
-      } else {
-        s.planSelected = [...new Set([...s.planSelected, ...acts.map((a) => a.id)])];
-      }
-      return s;
-    });
-    setConfirmScenarioToPromise(false);
-    setScenarioAdded(true);
-  };
   const declarePromise = () => {
     const acts = buildActions(state).filter((a) => draftIds.includes(a.id));
     if (!acts.length) return;
@@ -664,12 +614,34 @@ export default function ImpactApp() {
         today,
         acts.map((a) => ({ id: a.id, category: a.category, effect: a.effect })),
         calc.total, calc.byCategory,
+        toPromiseCompensations(includedCompensationLines(s)),
       );
       s.planSelected = [];
       return s;
     });
+    goTab("checkpoints");
   };
+  const summary = draftSummary(state);
+  const compLines = compensationLines(state);
+  const includedComp = includedCompensationLines(state);
+  const contributionsKg = (promise?.compensations ?? toPromiseCompensations(includedComp))
+    .filter((c) => c.register === "co2e").reduce((a, c) => a + c.kg, 0);
+  const excessRatio = Object.fromEntries(
+    (Object.keys(calc.byCategory) as CategoryId[]).map((c) => [c, Math.max(
+      calc.byCategory[c].eur / Math.max(1, benchmark.byCategory[c].eur),
+      calc.byCategory[c].co2e / Math.max(1, benchmark.byCategory[c].co2e),
+      calc.byCategory[c].waste / Math.max(1, benchmark.byCategory[c].waste),
+    )]),
+  ) as Partial<Record<CategoryId, number>>;
+  const chosenActs = state.promise
+    ? allActions.filter((a) => state.promise!.actions.some((x) => x.id === a.id))
+    : allActions.filter((a) => draftIds.includes(a.id));
+  const nextCp = nextCheckpoint(state, today);
   const goTab = (tb: Tab) => { setTab(tb); window.scrollTo(0, 0); };
+  useEffect(() => {
+    document.querySelector(".stepbar button.on")
+      ?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+  }, [tab]);
   const promiseTargetNow = promise ? promiseTarget(promise) : null;
   const promiseVerdictNow = promise ? promiseVerdict(promise, calc.total, today) : null;
   const promiseQuarters = promise ? checkinDates(promise) : [];
@@ -677,15 +649,16 @@ export default function ImpactApp() {
 
   const appCtx: CtxValue = {
     state, lang, T, calc, benchmark, refLabel, openQuality, setOpenQuality,
-    openSections, setOpenSections, register, setRegister, goTab, addToPromise,
+    openSections, setOpenSections, register, setRegister, goTab,
     patch, setInput, update,
   };
   return (
     <Ctx.Provider value={appCtx}>
     <div className="app-wrap">
       <header className="topbar-in" style={{ padding: "6px 0" }}>
-        <Link className="logo" href="/"><span className="logo-mark" aria-hidden>◐</span>{APP_NAME}</Link>
-        <div style={{ marginLeft: "auto" }}>
+        <Link className="logo" href="/"><LogoMark />{APP_NAME}</Link>
+        <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <InstallButton lang={lang} />
           <LangSwitch lang={lang} setLang={(l) => patch((s) => { s.lang = l; return s; })} />
         </div>
       </header>
@@ -729,12 +702,16 @@ export default function ImpactApp() {
         )}
       </div>
 
-      <nav className="tabs">
-        {(["scan", "results", "plan", "whatif", "services", "sources"] as Tab[]).map((tb) => (
-          <button key={tb} className={tab === tb ? "on" : ""} onClick={() => goTab(tb)}>
-            {T("tab" + tb[0].toUpperCase() + tb.slice(1))}
+      <nav className="tabs stepbar" aria-label="Lighter">
+        {STEPS.map((tb, idx) => (
+          <button key={tb} className={tab === tb ? "on" : ""} aria-current={tab === tb ? "step" : undefined}
+            onClick={() => goTab(tb)}>
+            <span className="step-num">{idx + 1}</span> {T("tab" + tb[0].toUpperCase() + tb.slice(1))}
           </button>
         ))}
+        <button className={tab === "sources" ? "on secondary" : "secondary"} onClick={() => goTab("sources")}>
+          {T("tabSources")}
+        </button>
       </nav>
 
       {tab === "scan" && (
@@ -951,11 +928,11 @@ export default function ImpactApp() {
             </p>
           </div>
 
-          <button className="btn" onClick={() => { setTab("results"); window.scrollTo(0, 0); }}>{T("seeResults")}</button>
+          <button className="btn" onClick={() => { goTab("report"); window.scrollTo(0, 0); }}>{T("seeResults")}</button>
         </>
       )}
 
-      {tab === "results" && (
+      {tab === "report" && (
         <>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "10px 0" }}>
             <div className="seg">
@@ -1091,23 +1068,27 @@ export default function ImpactApp() {
               {T("reliability")}: {Object.values(state.quality).includes("unknown") ? T("reliabilityLow") : T("reliabilityMedium")} ·{" "}
               {Object.entries(state.quality).filter(([, q]) => q === "unknown").map(([k]) => k).join(", ") || T("refineFirst") + ": " + (i.beefKgWeek > 0 ? T("beef") : T("heating"))}
             </p>
-            <button className="btn small" onClick={() => setTab("scan")}>{T("tabScan")}</button>
+            <button className="btn small" onClick={() => goTab("scan")}>{T("tabScan")}</button>
+          </div>
+          <div className="nextbar">
+            <span><b>{summary.doIt}</b> {T("draftSummaryDo")} · <b>{summary.compensate}</b> {T("draftSummaryComp")}</span>
+            <button className="btn" onClick={() => goTab("whatif")}>{T("nextWhatif")}</button>
           </div>
         </>
       )}
 
-      {tab === "plan" && (
+      {tab === "promise" && (
         <>
           <div className="card">
-            <h2 className="serif" style={{ marginTop: 0 }}>{T("planTitle")}</h2>
-            <p className="muted">{T("planSub")}</p>
+            <h2 className="serif" style={{ marginTop: 0 }}>{T("reviewTitle")}</h2>
+            <p className="muted">{T("reviewSub")}</p>
             <p className="small muted">{T("realityNote")}</p>
             {promise ? (
               <p className="small">
                 {T("promiseFixedOn")} <b>{promise.createdAt}</b> · {T("promiseDeadline")} <b>{promise.deadline}</b>
               </p>
             ) : (
-              <p className="small muted">{T("promiseTopNote")}</p>
+              <p className="small muted">{T("promiseTopNote")} {T("promiseDuration")} <b>{promiseDeadline(today)}</b></p>
             )}
             <ComparisonChart focusId="promise" vsFirstLabel={promise ? `vs ${T("seriesBaseline")}` : T("vsNow")}
               series={promise ? [
@@ -1124,137 +1105,101 @@ export default function ImpactApp() {
             />
           </div>
 
-          {!promise && (
-            <>
-              <h3>{T("promiseDraft")} — {T("topMoves")}</h3>
-              {top.map((a, idx) => <ActionCard key={a.id} a={a} rank={idx + 1} variant="promise" />)}
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>{T("promiseGoal")}</h3>
-                {draftIds.length ? (
-                  <>
-                    <p style={{ fontSize: 18 }}>
-                      −{fmtEur(lang, Math.abs(draftSums.eur))}{T("unitPerYear")} ·{" "}
-                      −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e{T("unitPerYear")} ·{" "}
-                      −{fmt(lang, Math.abs(draftSums.waste))} kg{T("unitPerYear")}
-                    </p>
-                    <p className="small muted">{T("promiseDuration")} <b>{promiseDeadline(today)}</b></p>
-                    <button className="btn" onClick={declarePromise}>{T("promiseFix")} →</button>
-                  </>
-                ) : <p className="muted">{T("promiseEmpty")}</p>}
-                <p className="muted small">{T("promiseModifyNote")}</p>
+          {!promise && draftIds.length === 0 && includedComp.length === 0 ? (
+            <div className="card">
+              <p className="muted">{T("emptyDraft")}</p>
+              <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button className="btn" onClick={() => goTab("whatif")}>{T("nextWhatif")}</button>
+                <button className="btn ghost" onClick={() => {
+                  patch((s) => {
+                    for (const a of top) {
+                      delete s.cantDo[a.id];
+                      if (!s.planSelected.includes(a.id)) s.planSelected.push(a.id);
+                      if (!s.scenarioSelected.includes(a.id)) s.scenarioSelected.push(a.id);
+                    }
+                    return s;
+                  });
+                  goTab("whatif");
+                }}>{T("top3Shortcut")}</button>
               </div>
-              <details className="section-card">
-                <summary><div className="sec-head"><h3>{T("otherMoves")} ({others.length})</h3></div></summary>
-                <div className="sec-body">{others.map((a) => <ActionCard key={a.id} a={a} variant="promise" />)}</div>
-              </details>
-            </>
+            </div>
+          ) : (
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>{T("promiseGoal")}{promise ? ` (${promise.deadline})` : ""}</h3>
+              {promise && promiseTargetNow ? (
+                <p style={{ fontSize: 18 }}>
+                  −{fmtEur(lang, promiseTargetNow.absolute.eur)} (−{Math.round(promiseTargetNow.pct.eur)}%) ·{" "}
+                  −{fmt(lang, promiseTargetNow.absolute.co2e)} kg CO₂e (−{Math.round(promiseTargetNow.pct.co2e)}%) ·{" "}
+                  −{fmt(lang, promiseTargetNow.absolute.waste)} kg (−{Math.round(promiseTargetNow.pct.waste)}%)
+                </p>
+              ) : (
+                <p style={{ fontSize: 18 }}>
+                  −{fmtEur(lang, Math.abs(draftSums.eur))} (−{calc.total.eur ? Math.round(Math.abs(draftSums.eur) / calc.total.eur * 100) : 0}%) ·{" "}
+                  −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e (−{calc.total.co2e ? Math.round(Math.abs(draftSums.co2e) / calc.total.co2e * 100) : 0}%) ·{" "}
+                  −{fmt(lang, Math.abs(draftSums.waste))} kg (−{calc.total.waste ? Math.round(Math.abs(draftSums.waste) / calc.total.waste * 100) : 0}%)
+                </p>
+              )}
+              <h4>{T("promiseActions")} ({summary.doIt})</h4>
+              {chosenActs.length ? (
+                <ul>
+                  {(promise ? promise.actions : chosenActs.map((a) => ({ id: a.id, effect: a.effect }))).map((a) => (
+                    <li key={a.id} style={{ marginBottom: 6 }}>
+                      <b>{actionTitle(a.id)}</b>{" "}
+                      <span className="muted small">
+                        {a.effect.eur < -1 ? `−${fmtEur(lang, Math.abs(a.effect.eur))} ` : ""}
+                        {a.effect.co2e < -1 ? `−${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e ` : ""}
+                        {a.effect.waste < -1 ? `−${fmt(lang, Math.abs(a.effect.waste))} kg` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="muted">{T("promiseEmpty")}</p>}
+              <h4>{T("promisedComp")}</h4>
+              {(promise?.compensations?.length || includedComp.length) ? (
+                <ul>
+                  {(promise?.compensations ?? toPromiseCompensations(includedComp)).map((c) => (
+                    <li key={`${c.actionId}:${c.register}`} style={{ marginBottom: 6 }}>
+                      <b>{actionTitle(c.actionId)}</b> — {COMP_PROVIDERS.find((p) => p.id === c.providerId)?.name ?? c.providerId} ·{" "}
+                      {fmt(lang, c.kg)} kg {c.register === "co2e" ? "CO₂e" : ""} ·{" "}
+                      {c.costEur == null ? T("priceOnSite") : `${fmtEur(lang, c.costEur)} (${T("estimate")})`}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="muted">{T("noComp")}</p>}
+              <p className="small muted">{T("separateAccount")}</p>
+              <table className="src"><tbody>
+                <tr><td>{T("gross")}</td><td>{fmt(lang, calc.total.co2e)} kg CO₂e{T("unitPerYear")}</td></tr>
+                <tr><td>{T("reductions")}</td><td>−{fmt(lang, promiseTargetNow?.absolute.co2e ?? Math.abs(draftSums.co2e))} kg{T("unitPerYear")}</td></tr>
+                <tr><td>{T("contributions")}</td><td>{fmt(lang, contributionsKg)} kg{T("unitPerYear")}</td></tr>
+                <tr><td>{T("residue")}</td><td>{fmt(lang, Math.max(0, calc.total.co2e - contributionsKg))} kg{T("unitPerYear")}</td></tr>
+              </tbody></table>
+              <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
+                <button className="btn small ghost" onClick={() => goTab("whatif")}>{T("editInWhatif")}</button>
+                <button className="btn small ghost" onClick={() => goTab("levers")}>{T("editInLevers")}</button>
+                {!promise && draftIds.length > 0 && (
+                  <button className="btn" onClick={declarePromise}>{T("promiseFix")} →</button>
+                )}
+                {promise && (
+                  <button className="btn" onClick={() => goTab("checkpoints")}>{T("nextCheckpoints")}</button>
+                )}
+              </div>
+              <p className="muted small">{T("promiseModifyNote")}</p>
+            </div>
           )}
 
-          {promise && promiseTargetNow && promiseVerdictNow && (
-              <>
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>{T("promiseGoal")} ({promise.deadline})</h3>
-                  <p style={{ fontSize: 18 }}>
-                    −{fmtEur(lang, promiseTargetNow.absolute.eur)} (−{Math.round(promiseTargetNow.pct.eur)}%) ·{" "}
-                    −{fmt(lang, promiseTargetNow.absolute.co2e)} kg CO₂e (−{Math.round(promiseTargetNow.pct.co2e)}%) ·{" "}
-                    −{fmt(lang, promiseTargetNow.absolute.waste)} kg (−{Math.round(promiseTargetNow.pct.waste)}%)
-                  </p>
-                  <h4>{T("promiseActions")}</h4>
-                  <ul>
-                    {promise.actions.map((a) => (
-                      <li key={a.id} style={{ marginBottom: 6 }}>
-                        <b>{actionTitle(a.id)}</b>{" "}
-                        <span className="muted small">
-                          {a.effect.eur < -1 ? `−${fmtEur(lang, Math.abs(a.effect.eur))} ` : ""}
-                          {a.effect.co2e < -1 ? `−${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e ` : ""}
-                          {a.effect.waste < -1 ? `−${fmt(lang, Math.abs(a.effect.waste))} kg` : ""}
-                        </span>{" "}
-                        <button className="btn small ghost" onClick={() => {
-                          const act = buildActions(state).find((x) => x.id === a.id);
-                          if (act) addToPromise(act);
-                          else patch((s) => { if (s.promise) s.promise = modifyPromise(s.promise, today, undefined, a.id); return s; });
-                        }}>{T("removeFromPromise")}</button>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="muted small">{T("promiseModifyNote")}</p>
-                  <table className="src"><tbody>
-                    <tr><td>{T("gross")}</td><td>{fmt(lang, calc.total.co2e)} kg CO₂e{T("unitPerYear")}</td></tr>
-                    <tr><td>{T("reductions")}</td><td>−{fmt(lang, promiseTargetNow.absolute.co2e)} kg{T("unitPerYear")}</td></tr>
-                    <tr><td>{T("contributions")}</td><td>{fmt(lang, contributionsKg)} kg{T("unitPerYear")}</td></tr>
-                    <tr><td>{T("residue")}</td><td>{fmt(lang, Math.max(0, calc.total.co2e - contributionsKg))} kg{T("unitPerYear")}</td></tr>
-                  </tbody></table>
-                </div>
-
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>{T("promiseCheckins")}</h3>
-                  <p className="muted small">{T("checkinNote")}</p>
-                  {promiseQuarters.map((q) => (
-                    <div key={q} style={{ borderTop: "1px dashed var(--line)", paddingTop: 10, marginTop: 10 }}>
-                      <b>{q}</b>{" "}
-                      <span className="chip role-reduce">{q <= today ? T("checkinDue") : T("checkinNext")}</span>
-                      {q === promise.deadline && <span className="chip">{T("promiseFinalCheck")}</span>}
-                      {promise.actions.map((a) => (
-                        <div key={a.id} className="field">
-                          <label>{actionTitle(a.id)}</label>
-                          <div className="seg">
-                            {([["done", "done"], ["partial", "partial"], ["no", "no"]] as const).map(([v, k]) => (
-                              <button key={v} className={promise.checkins[q]?.[a.id] === v ? "on" : ""}
-                                aria-pressed={promise.checkins[q]?.[a.id] === v}
-                                onClick={() => patch((s) => {
-                                  if (s.promise) s.promise = recordCheckin(s.promise, q, a.id, v, today);
-                                  return s;
-                                })}>
-                                {T(k)}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ))}
-                  <button className="btn small" style={{ marginTop: 12 }} onClick={() => goTab("scan")}>
-                    {T("checkinUpdateScan")} →
-                  </button>
-                </div>
-
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>{promiseVerdictNow.due ? T("promiseVerdictFinal") : T("promiseVerdict")}</h3>
-                  <table className="src"><tbody>
-                    <tr><td>{T("promisedReduction")}</td>
-                      <td>−{fmtEur(lang, promiseVerdictNow.promised.eur)} · −{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} kg</td></tr>
-                    <tr><td>{T("actualReduction")}</td>
-                      <td>−{fmtEur(lang, promiseVerdictNow.actual.eur)} · −{fmt(lang, promiseVerdictNow.actual.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.actual.waste)} kg</td></tr>
-                    <tr><td>{T("keptPct")}</td>
-                      <td>{Math.round(promiseVerdictNow.keptPct.eur)}% € · {Math.round(promiseVerdictNow.keptPct.co2e)}% CO₂e · {Math.round(promiseVerdictNow.keptPct.waste)}% kg</td></tr>
-                  </tbody></table>
-                  <ul>
-                    {promiseVerdictNow.actions.map((a) => (
-                      <li key={a.id}><b>{actionTitle(a.id)}</b> — {T(
-                        a.status === "done" ? "actionKept" :
-                        a.status === "partial" ? "actionPartial" :
-                        a.status === "no" ? "actionSkipped" : "actionUnknown")}</li>
-                    ))}
-                  </ul>
-                </div>
-
-                <details className="section-card">
-                  <summary><div className="sec-head"><h3>{T("otherMoves")} ({others.length})</h3></div></summary>
-                  <div className="sec-body">{others.map((a) => <ActionCard key={a.id} a={a} variant="promise" />)}</div>
-                </details>
-
-                <div className="card">
-                  <h3 style={{ marginTop: 0 }}>{T("promiseHistory")}</h3>
-                  <ul className="small">
-                    {promise.history.map((h, idx) => (
-                      <li key={idx}>{h.at} — {T(
-                        h.kind === "created" ? "histCreated" :
-                        h.kind === "added" ? "histAdded" :
-                        h.kind === "removed" ? "histRemoved" : "histCheckin")}: {h.detail}</li>
-                    ))}
-                  </ul>
-                </div>
-              </>
+          {promise && (
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>{T("promiseHistory")}</h3>
+              <ul className="small">
+                {promise.history.map((h, idx) => (
+                  <li key={idx}>{h.at} — {T(
+                    h.kind === "created" ? "histCreated" :
+                    h.kind === "added" ? "histAdded" :
+                    h.kind === "removed" ? "histRemoved" :
+                    h.kind === "compensation" ? "histCompensation" : "histCheckin")}: {h.detail}</li>
+                ))}
+              </ul>
+            </div>
           )}
         </>
       )}
@@ -1273,74 +1218,248 @@ export default function ImpactApp() {
               ]}
             />
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
-              <b>{scenarioIds.length} {T("scenarioActive")}</b>
+              <b>{summary.doIt} {T("draftSummaryDo")} · {summary.compensate} {T("draftSummaryComp")}</b>
               {scenarioIds.length > 0 && (
-                <>
-                  <button className="btn small ghost" onClick={() => patch((s) => { s.scenarioSelected = []; return s; })}>
-                    {T("resetScenario")}
-                  </button>
-                  {!confirmScenarioToPromise ? (
-                    <button className="btn small" onClick={() => setConfirmScenarioToPromise(true)}>
-                      {T("addScenarioToPromise")} →
-                    </button>
-                  ) : (
-                    <span className="warn" style={{ margin: 0 }}>
-                      {T("confirmAddToPromise")}{" "}
-                      <button className="btn small" onClick={addScenarioToPromise}>{T("confirm")}</button>{" "}
-                      <button className="btn small ghost" onClick={() => setConfirmScenarioToPromise(false)}>{T("cancel")}</button>
-                    </span>
-                  )}
-                </>
-              )}
-              {scenarioAdded && (
-                <button className="btn small ghost" onClick={() => goTab("plan")}>{T("addedToPromise")}</button>
+                <button className="btn small ghost" onClick={() => patch((s) => {
+                  s.scenarioSelected = s.scenarioSelected.filter((id) =>
+                    s.planSelected.includes(id) || s.promise?.actions.some((x) => x.id === id));
+                  return s;
+                })}>
+                  {T("resetScenario")}
+                </button>
               )}
             </div>
             {scenarioIds.length === 0 && <p className="muted">{T("scenarioEmpty")}</p>}
           </div>
-          {buildActions(state).slice(0, 8).map((a) => <ActionCard key={a.id} a={a} variant="whatif" />)}
+          {allActions.map((a) => <ActionCard key={a.id} a={a} variant="whatif" />)}
           {alreadyDone(state).map((d) => (
             <p key={d} className="info">✓ {T(ALREADY_DONE_KEYS[d] ?? d)}</p>
           ))}
+          <div className="nextbar">
+            <span><b>{summary.doIt}</b> {T("draftSummaryDo")} · <b>{summary.compensate}</b> {T("draftSummaryComp")}</span>
+            <button className="btn" onClick={() => goTab("levers")}>{T("nextLevers")}</button>
+          </div>
         </>
       )}
 
-      {tab === "services" && (
+      {tab === "levers" && (
         <>
-          <h2 className="serif">{T("servicesTitle")}</h2>
-          <p className="muted">{T("servicesSub")}</p>
-          <p className="small muted">{T("servicesExcessFirst")} {refLabel}</p>
-          <div className="grid2">
-            {sortServicesByExcess(servicesFor(state.country), Object.fromEntries(
-              (Object.keys(calc.byCategory) as CategoryId[]).map((c) => [c, Math.max(
-                calc.byCategory[c].eur / Math.max(1, benchmark.byCategory[c].eur),
-                calc.byCategory[c].co2e / Math.max(1, benchmark.byCategory[c].co2e),
-                calc.byCategory[c].waste / Math.max(1, benchmark.byCategory[c].waste),
-              )]),
-            )).map((sv) => (
-              <div className="svc-card" key={sv.id}>
-                <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
-                <p>{T(`svc_${sv.id}_desc`)}</p>
-                <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
-                <div className="svc-meta">
-                  <span className={`chip role-${sv.role}`}>{T("kind" + sv.role[0].toUpperCase() + sv.role.slice(1))}</span>
-                  <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
-                  {sv.costKey && <span className="small"><b>{T(sv.costKey)}</b></span>}
+          <h2 className="serif">{T("leversTitle")}</h2>
+          <p className="muted">{T("leversSub")}</p>
+
+          <h3>🌱 {T("leversEnabling")}</h3>
+          {chosenActs.length ? (
+            <div className="grid2">
+              {chosenActs.map((a) => (
+                <div className="svc-card" key={a.id}>
+                  <h3><a href={a.enabler.url} target="_blank" rel="noreferrer">{a.enabler.name} ↗</a></h3>
+                  <p className="small muted"><b>{T("servicesForLabel")}:</b> {actionTitle(a.id)}</p>
+                  <div className="svc-meta">
+                    <span className="chip role-reduce">{T("kindReduce")}</span>
+                    <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[a.category])}</span>
+                  </div>
+                </div>
+              ))}
+              {servicesFor(state.country)
+                .filter((sv) => sv.role === "reduce" && chosenActs.some((a) => a.category === sv.category))
+                .filter((sv, idx, arr) => arr.findIndex((x) => x.id === sv.id) === idx)
+                .map((sv) => (
+                  <div className="svc-card" key={sv.id}>
+                    <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
+                    <p>{T(`svc_${sv.id}_desc`)}</p>
+                    <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
+                    <div className="svc-meta">
+                      <span className={`chip role-${sv.role}`}>{T("kind" + sv.role[0].toUpperCase() + sv.role.slice(1))}</span>
+                      <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
+                      {sv.costKey && <span className="small"><b>{T(sv.costKey)}</b></span>}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          ) : <p className="muted">{T("leversEnablingEmpty")}</p>}
+
+          <h3>🤝 {T("leversComp")}</h3>
+          <p className="small muted">{T("compNote")} {T("separateAccount")}</p>
+          {compLines.length ? compLines.map((line) => (
+            <div className="card" key={line.key}>
+              <h4 style={{ marginTop: 0 }}>{actionTitle(line.actionId)}</h4>
+              <p>
+                {T("residualLabel")}: <b>{fmt(lang, line.kg)} kg {line.register === "co2e" ? "CO₂e" : ""}</b>
+                {T("unitPerYear")} · {T("unitPriceLabel")}:{" "}
+                <b>{line.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, line.eurPerKg * 1000, 2)} €/t`}</b> ·{" "}
+                {T("estCostLabel")}:{" "}
+                <b>{line.costEur == null ? T("priceOnSite") : `${fmtEur(lang, line.costEur)} (${T("estimate")})`}</b>
+              </p>
+              <div className="field">
+                <label>{T("providerLabel")}</label>
+                <div className="stepper">
+                  <select value={line.providerId}
+                    onChange={(e) => patch((s) => setCompensationChoice(s, line.key, e.target.value, line.included, today))}>
+                    {COMP_PROVIDERS.filter((p) => p.register === line.register).map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
-            ))}
+              <p className="small">
+                <a href={line.url} target="_blank" rel="noreferrer">{line.providerName} ↗</a> · {T("compNote_" + line.providerId)}
+              </p>
+              <div className="row" style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <button className={`btn small ${line.included ? "" : "ghost"}`} aria-pressed={line.included}
+                  onClick={() => patch((s) => setCompensationChoice(s, line.key, line.providerId, !line.included, today))}>
+                  {line.included ? "✓ " : ""}{T("includeInPromise")}
+                </button>
+              </div>
+            </div>
+          )) : <p className="muted">{T("leversCompEmpty")}</p>}
+
+          <h3>💡 {T("leversAdvice")}</h3>
+          {(() => {
+            const advice = servicesFor(state.country).filter(
+              (sv) => sv.role === "advice" && (excessRatio[sv.category] ?? 0) > 1.15);
+            return advice.length ? (
+              <div className="grid2">
+                {advice.map((sv) => (
+                  <div className="svc-card" key={sv.id}>
+                    <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
+                    <p>{T(`svc_${sv.id}_desc`)}</p>
+                    <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
+                    <div className="svc-meta">
+                      <span className="chip role-advice">{T("kindAdvice")}</span>
+                      <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="muted">{T("leversAdviceEmpty")}</p>;
+          })()}
+
+          <details className="section-card">
+            <summary><div className="sec-head"><h3>{T("allServices")}</h3></div></summary>
+            <div className="sec-body">
+              <p className="small muted">{T("servicesExcessFirst")} {refLabel}</p>
+              <div className="grid2">
+                {sortServicesByExcess(servicesFor(state.country), excessRatio).map((sv) => (
+                  <div className="svc-card" key={sv.id}>
+                    <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
+                    <p>{T(`svc_${sv.id}_desc`)}</p>
+                    <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
+                    <div className="svc-meta">
+                      <span className={`chip role-${sv.role}`}>{T("kind" + sv.role[0].toUpperCase() + sv.role.slice(1))}</span>
+                      <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
+                      {sv.costKey && <span className="small"><b>{T(sv.costKey)}</b></span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <h4>{T("compPricesTitle")}</h4>
+              <table className="src"><tbody>
+                {COMP_PROVIDERS.map((p) => (
+                  <tr key={p.id}>
+                    <td><a href={p.url} target="_blank" rel="noreferrer">{p.name} ↗</a></td>
+                    <td>{p.register === "waste" ? T("registerWaste") : "CO₂e"}</td><td>{T("compNote_" + p.id)}</td>
+                  </tr>
+                ))}
+              </tbody></table>
+            </div>
+          </details>
+
+          <div className="nextbar">
+            <span><b>{summary.doIt}</b> {T("draftSummaryDo")} · <b>{includedComp.length}</b> {T("draftSummaryComp")}</span>
+            <button className="btn" onClick={() => goTab("promise")}>{T("nextPromise")}</button>
           </div>
+        </>
+      )}
+
+      {tab === "checkpoints" && (
+        <>
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>{T("compPricesTitle")}</h3>
-            <table className="src"><tbody>
-              {COMP_PROVIDERS.map((p) => (
-                <tr key={p.id}>
-                  <td><a href={p.url} target="_blank" rel="noreferrer">{p.name} ↗</a></td>
-                  <td>{p.register === "waste" ? T("registerWaste") : "CO₂e"}</td><td>{T("compNote_" + p.id)}</td>
-                </tr>
-              ))}
-            </tbody></table>
+            <h2 className="serif" style={{ marginTop: 0 }}>{T("checkpointsTitle")}</h2>
+            <p className="muted">{T("checkpointsSub")}</p>
+            {promise ? (
+              <p>
+                {T("promiseFixedOn")} <b>{promise.createdAt}</b> · {T("promiseDeadline")} <b>{promise.deadline}</b>
+                {nextCp && <> · {T("checkpointNext")}: <b>{nextCp}</b></>}
+              </p>
+            ) : (
+              <>
+                <p className="muted">{T("checkpointPreview")}</p>
+                <ul>
+                  {[3, 6, 9, 12].map((m) => (
+                    <li key={m}><b>{addMonths(today, m)}</b> (+{m}){m === 12 ? ` — ${T("promiseFinalCheck")}` : ""}</li>
+                  ))}
+                </ul>
+                <button className="btn" onClick={() => goTab("promise")}>{T("checkpointInvite")}</button>
+              </>
+            )}
           </div>
+
+          {promise && promiseVerdictNow && (
+            <>
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>{T("promiseCheckins")}</h3>
+                <p className="muted small">{T("checkinNote")}</p>
+                {promiseQuarters.map((q) => (
+                  <div key={q} className={q === nextCp ? "checkpoint-next" : undefined}
+                    style={{ borderTop: "1px dashed var(--line)", paddingTop: 10, marginTop: 10 }}>
+                    <b>{q}</b>{" "}
+                    <span className="chip role-reduce">{q <= today ? T("checkinDue") : T("checkinNext")}</span>
+                    {q === nextCp && <span className="chip">{T("checkpointNext")}</span>}
+                    {q === promise.deadline && <span className="chip">{T("promiseFinalCheck")}</span>}
+                    {promise.actions.map((a) => (
+                      <div key={a.id} className="field">
+                        <label>{actionTitle(a.id)}</label>
+                        <div className="seg">
+                          {([["done", "done"], ["partial", "partial"], ["no", "no"]] as const).map(([v, k]) => (
+                            <button key={v} className={promise.checkins[q]?.[a.id] === v ? "on" : ""}
+                              aria-pressed={promise.checkins[q]?.[a.id] === v}
+                              onClick={() => patch((s) => {
+                                if (s.promise) s.promise = recordCheckin(s.promise, q, a.id, v, today);
+                                return s;
+                              })}>
+                              {T(k)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                <button className="btn small" style={{ marginTop: 12 }} onClick={() => goTab("scan")}>
+                  {T("checkinUpdateScan")} →
+                </button>
+              </div>
+
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>{promiseVerdictNow.due ? T("promiseVerdictFinal") : T("promiseVerdict")}</h3>
+                <table className="src"><tbody>
+                  <tr><td>{T("promisedReduction")}</td>
+                    <td>−{fmtEur(lang, promiseVerdictNow.promised.eur)} · −{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} kg</td></tr>
+                  <tr><td>{T("actualReduction")}</td>
+                    <td>−{fmtEur(lang, promiseVerdictNow.actual.eur)} · −{fmt(lang, promiseVerdictNow.actual.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.actual.waste)} kg</td></tr>
+                  <tr><td>{T("keptPct")}</td>
+                    <td>{Math.round(promiseVerdictNow.keptPct.eur)}% € · {Math.round(promiseVerdictNow.keptPct.co2e)}% CO₂e · {Math.round(promiseVerdictNow.keptPct.waste)}% kg</td></tr>
+                </tbody></table>
+                <ul>
+                  {promiseVerdictNow.actions.map((a) => (
+                    <li key={a.id}><b>{actionTitle(a.id)}</b> — {T(
+                      a.status === "done" ? "actionKept" :
+                      a.status === "partial" ? "actionPartial" :
+                      a.status === "no" ? "actionSkipped" : "actionUnknown")}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>{T("checkpointHistory")}</h3>
+                <ul className="small">
+                  {promise.history.filter((h) => h.kind === "checkin").map((h, idx) => (
+                    <li key={idx}>{h.at} — {T("histCheckin")}: {h.detail}</li>
+                  ))}
+                </ul>
+              </div>
+            </>
+          )}
         </>
       )}
 

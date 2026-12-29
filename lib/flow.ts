@@ -1,0 +1,218 @@
+/**
+ * The 6-step journey: Scan → Report → What if… → Other levers →
+ * Your promise (final review only) → Your checkpoints (quarterly).
+ *
+ * Choosing actions happens ONLY in What if…: "I'll do it" (draft promise)
+ * or "Compensate it" (residual handled in Other levers). The promise step
+ * never edits choices; it reviews and declares. Scan = reality, never
+ * written here. Compensations live in a separate account, never subtracted.
+ */
+import type { AppState } from "./model";
+import {
+  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg,
+} from "./actions";
+import {
+  PromiseCompensation, checkinDates, modifyPromise,
+} from "./promise";
+
+export type Step = "scan" | "report" | "whatif" | "levers" | "promise" | "checkpoints";
+export const STEPS: Step[] = ["scan", "report", "whatif", "levers", "promise", "checkpoints"];
+
+const clone = (s: AppState): AppState => JSON.parse(JSON.stringify(s)) as AppState;
+
+export type CompRegister = "co2e" | "waste";
+export const compKey = (actionId: string, register: CompRegister) => `${actionId}:${register}`;
+
+export interface CompensationLine {
+  key: string;
+  actionId: string;
+  register: CompRegister;
+  kg: number;
+  providerId: string;
+  included: boolean;
+  eurPerKg: number | null;
+  costEur: number | null;
+  url: string;
+  providerName: string;
+}
+
+const defaultProvider = (register: CompRegister) =>
+  COMP_PROVIDERS.find((p) => p.register === register && p.eurPerKg != null)
+  ?? COMP_PROVIDERS.find((p) => p.register === register)!;
+
+/** Residual lines for every action marked "Compensate it", exact kg per register. */
+export function compensationLines(state: AppState): CompensationLine[] {
+  const lines: CompensationLine[] = [];
+  for (const a of buildActions(state)) {
+    if (!state.cantDo[a.id]) continue;
+    const residuals: Array<[CompRegister, number]> = [
+      ["co2e", Math.abs(a.effect.co2e)],
+      ["waste", Math.abs(a.effect.waste)],
+    ];
+    for (const [register, kg] of residuals) {
+      if (kg <= 1) continue;
+      const key = compKey(a.id, register);
+      const choice = state.compensationChoices?.[key];
+      const provider = COMP_PROVIDERS.find(
+        (p) => p.id === choice?.providerId && p.register === register,
+      ) ?? defaultProvider(register);
+      lines.push({
+        key, actionId: a.id, register, kg,
+        providerId: provider.id,
+        included: choice ? choice.included : true,
+        eurPerKg: provider.eurPerKg,
+        costEur: compensationCostKg(provider, kg),
+        url: provider.url,
+        providerName: provider.name,
+      });
+    }
+  }
+  return lines;
+}
+
+export const includedCompensationLines = (state: AppState): CompensationLine[] =>
+  compensationLines(state).filter((l) => l.included);
+
+export function toPromiseCompensations(lines: CompensationLine[]): PromiseCompensation[] {
+  return lines.map((l) => ({
+    actionId: l.actionId, providerId: l.providerId, register: l.register,
+    kg: l.kg, eurPerKg: l.eurPerKg, costEur: l.costEur,
+  }));
+}
+
+/** Keep a declared promise's compensation snapshot in sync with Other levers. */
+function syncPromiseCompensations(s: AppState, today: string): void {
+  if (!s.promise) return;
+  const next = toPromiseCompensations(includedCompensationLines(s));
+  if (JSON.stringify(next) !== JSON.stringify(s.promise.compensations ?? [])) {
+    s.promise = {
+      ...s.promise,
+      compensations: next,
+      history: [...s.promise.history, { at: today, kind: "compensation", detail: next.map((c) => c.actionId).join(",") }],
+    };
+  }
+}
+
+const isChosen = (s: AppState, id: string) =>
+  s.promise ? s.promise.actions.some((x) => x.id === id) : s.planSelected.includes(id);
+
+/** "I'll do it": toggle draft/declared promise membership. Exclusive with Compensate it. */
+export function chooseDoIt(state: AppState, action: CoachAction, today: string): AppState {
+  const s = clone(state);
+  const chosen = isChosen(s, action.id);
+  delete s.cantDo[action.id];
+  if (s.promise) {
+    s.promise = chosen
+      ? modifyPromise(s.promise, today, undefined, action.id)
+      : modifyPromise(s.promise, today, { id: action.id, category: action.category, effect: action.effect });
+  } else {
+    s.planSelected = chosen
+      ? s.planSelected.filter((x) => x !== action.id)
+      : [...s.planSelected, action.id];
+  }
+  s.scenarioSelected = chosen
+    ? s.scenarioSelected.filter((x) => x !== action.id)
+    : [...new Set([...s.scenarioSelected, action.id])];
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
+/** "Compensate it": toggle residual-to-compensate. Exclusive with I'll do it. */
+export function chooseCompensate(state: AppState, action: CoachAction, today: string): AppState {
+  const s = clone(state);
+  if (s.cantDo[action.id]) {
+    delete s.cantDo[action.id];
+  } else {
+    s.cantDo[action.id] = true;
+    s.planSelected = s.planSelected.filter((x) => x !== action.id);
+    s.scenarioSelected = s.scenarioSelected.filter((x) => x !== action.id);
+    if (s.promise?.actions.some((x) => x.id === action.id)) {
+      s.promise = modifyPromise(s.promise, today, undefined, action.id);
+    }
+    // Default: include every residual line with the verified-price provider.
+    for (const register of ["co2e", "waste"] as CompRegister[]) {
+      const kg = Math.abs(register === "co2e" ? action.effect.co2e : action.effect.waste);
+      if (kg > 1 && !s.compensationChoices[compKey(action.id, register)]) {
+        s.compensationChoices[compKey(action.id, register)] = {
+          providerId: defaultProvider(register).id, included: true,
+        };
+      }
+    }
+  }
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
+/** Try/remove a pure simulation move (never a commitment, never the scan). */
+export function toggleTry(state: AppState, actionId: string): AppState {
+  const s = clone(state);
+  s.scenarioSelected = s.scenarioSelected.includes(actionId)
+    ? s.scenarioSelected.filter((x) => x !== actionId)
+    : [...s.scenarioSelected, actionId];
+  return s;
+}
+
+export function setCompensationChoice(
+  state: AppState, key: string, providerId: string, included: boolean, today: string,
+): AppState {
+  const s = clone(state);
+  s.compensationChoices[key] = { providerId, included };
+  // Legacy kg map kept roughly in sync for older exports reading it.
+  const [actionId, register] = key.split(":");
+  if (register === "co2e") {
+    const line = compensationLines(s).find((l) => l.key === key);
+    if (included && line) s.contributions[actionId] = line.kg;
+    else delete s.contributions[actionId];
+  }
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
+export interface DraftSummary { doIt: number; compensate: number; compensationsIncluded: number }
+export function draftSummary(state: AppState): DraftSummary {
+  const valid = new Set(buildActions(state).map((a) => a.id));
+  return {
+    doIt: state.promise
+      ? state.promise.actions.length
+      : state.planSelected.filter((id) => valid.has(id)).length,
+    compensate: Object.keys(state.cantDo).filter((id) => state.cantDo[id] && valid.has(id)).length,
+    compensationsIncluded: includedCompensationLines(state).length,
+  };
+}
+
+/**
+ * Migrate pre-flow state (flowVersion < 2) once, losing nothing:
+ * active scenario → draft "I'll do it", legacy contributions → compensation
+ * choices in Other levers, declared promise untouched (review + checkpoints).
+ */
+export function migrateDraft(state: AppState): AppState {
+  const s = clone(state);
+  if (!s.compensationChoices) s.compensationChoices = {};
+  if ((s.flowVersion ?? 1) >= 2) return s;
+  const valid = new Set(buildActions(s).map((a) => a.id));
+  if (!s.promise) {
+    s.planSelected = [...new Set([
+      ...s.planSelected,
+      ...s.scenarioSelected.filter((id) => valid.has(id) && !s.cantDo[id]),
+    ])];
+  }
+  for (const [actionId, kg] of Object.entries(s.contributions ?? {})) {
+    if (kg > 0) {
+      s.cantDo[actionId] = true;
+      s.planSelected = s.planSelected.filter((x) => x !== actionId);
+      s.scenarioSelected = s.scenarioSelected.filter((x) => x !== actionId);
+      const key = compKey(actionId, "co2e");
+      if (!s.compensationChoices[key]) {
+        s.compensationChoices[key] = { providerId: defaultProvider("co2e").id, included: true };
+      }
+    }
+  }
+  s.flowVersion = 2;
+  return s;
+}
+
+/** Next quarterly checkpoint date (or final), null when all are past. */
+export function nextCheckpoint(state: AppState, today: string): string | null {
+  if (!state.promise) return null;
+  return checkinDates(state.promise).find((d) => d >= today) ?? null;
+}

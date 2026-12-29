@@ -5,6 +5,8 @@ import Link from "next/link";
 import { APP_NAME, APP_TAGLINE, STORAGE_KEY } from "@/lib/config";
 import { t } from "@/lib/i18n";
 import type { Lang } from "@/lib/model";
+import { LogoMark } from "./Logo";
+import { InstallButton } from "./InstallButton";
 
 const IMG = {
   hero: "https://images.unsplash.com/photo-1542838132-92c53300491e?w=1400&q=80&auto=format&fit=crop",
@@ -62,7 +64,7 @@ export default function Landing() {
       <header className="topbar">
         <div className="wrap topbar-in">
           <Link className="logo" href="/">
-            <span className="logo-mark" aria-hidden>◐</span>{APP_NAME}
+            <LogoMark />{APP_NAME}
           </Link>
           <nav className="topnav">
             <a href="#how">{T("navHow")}</a>
@@ -82,7 +84,10 @@ export default function Landing() {
               <div className="eyebrow">{T("heroKicker")}</div>
               <h1>{T("heroTitle")}</h1>
               <p className="lead">{T("heroSub")}</p>
-              <Link className="btn" href="/app">{T("ctaStart")} →</Link>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                <Link className="btn" href="/app">{T("ctaStart")} →</Link>
+                <InstallButton lang={lang} />
+              </div>
               <div className="hero-note">{T("heroNote")}</div>
             </div>
             <figure className="hero-photo">
@@ -115,6 +120,9 @@ export default function Landing() {
             <div className="step"><h3>{T("how1t")}</h3><p>{T("how1")}</p></div>
             <div className="step"><h3>{T("how2t")}</h3><p>{T("how2")}</p></div>
             <div className="step"><h3>{T("how3t")}</h3><p>{T("how3")}</p></div>
+            <div className="step"><h3>{T("how4t")}</h3><p>{T("how4")}</p></div>
+            <div className="step"><h3>{T("how5t")}</h3><p>{T("how5")}</p></div>
+            <div className="step"><h3>{T("how6t")}</h3><p>{T("how6")}</p></div>
           </div>
           <div className="photo-band">
             {/* eslint-disable-next-line @next/next/no-img-element -- remote Unsplash */}

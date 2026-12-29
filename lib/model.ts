@@ -188,9 +188,14 @@ export interface AppState {
   promise: PromiseState | null;
   /** Legacy: actions applied to the scan by older versions. Kept for import compat. */
   applied: string[];
+  /** Actions marked "Compensate it" in What if… (exclusive with planSelected). */
   cantDo: Record<string, boolean>;
-  /** actionId -> kg CO₂e compensated (separate contributions account) */
+  /** Legacy: actionId -> kg CO₂e compensated. Migrated to compensationChoices. */
   contributions: Record<string, number>;
+  /** `${actionId}:${register}` -> chosen compensation provider + include in promise. */
+  compensationChoices: Record<string, { providerId: string; included: boolean }>;
+  /** Journey state version: 2 = 6-step flow (draft chosen only in What if…). */
+  flowVersion: number;
   checkin: Record<string, "done" | "partial" | "no">;
   checkNothing: boolean;
   horizonMonths: 1 | 3;
@@ -306,6 +311,8 @@ export function defaultState(): AppState {
     applied: [],
     cantDo: {},
     contributions: {},
+    compensationChoices: {},
+    flowVersion: 2,
     checkin: {},
     checkNothing: false,
     horizonMonths: 3,

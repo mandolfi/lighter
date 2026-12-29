@@ -216,3 +216,20 @@ table.src td,table.src th{border-bottom:1px solid var(--line);padding:10px 8px;t
 .why-box p{margin:6px 0}
 .why-list{margin:6px 0;padding-left:20px}
 .why-list li{margin:4px 0}
+
+/* 6-step journey */
+.stepbar{flex-wrap:nowrap;scrollbar-width:none}
+.stepbar::-webkit-scrollbar{display:none}
+.stepbar button{white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;gap:7px}
+.stepbar .step-num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--paper2);color:var(--ink);font-size:12px;font-weight:800}
+.stepbar button.on .step-num{background:var(--terra);color:#fff}
+.stepbar button.secondary{opacity:.75;font-weight:600}
+.nextbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:18px 0}
+.action.chosen{border-color:#65a30d;box-shadow:0 0 0 1px #65a30d inset}
+.action.compensate{border-color:#d9a441;box-shadow:0 0 0 1px #d9a441 inset}
+.checkpoint-next{background:var(--paper2);border-radius:12px;padding:12px}
+.logo svg{flex:0 0 auto;border-radius:8px}
+@media (max-width:520px){
+  .stepbar button{padding:8px 12px;font-size:14px}
+  .nextbar .btn{width:100%}
+}

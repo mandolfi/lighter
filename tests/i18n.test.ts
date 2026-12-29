@@ -86,22 +86,39 @@ describe("i18n completeness: no raw keys rendered in en/it/de", () => {
 
   it("dynamic key families resolve: tabs, levels, kinds, actions, devices, swaps", () => {
     const dynamic = [
-      ...["Scan", "Results", "Plan", "Whatif", "Services", "Sources"].map((x) => `tab${x}`),
+      ...["Scan", "Report", "Whatif", "Levers", "Promise", "Checkpoints", "Sources"].map((x) => `tab${x}`),
       ...["Essential", "Medium", "Comfort", "Luxus"].map((x) => `level${x}`),
       ...["Advice", "Reduce", "Compensate"].map((x) => `kind${x}`),
       ...["Easy", "Medium", "Hard"].map((x) => `effort${x}`),
       "act_thermo", "act_beef", "act_tgtg", "act_repair", "swap_alps", "swap_near800",
       "device_phone", "device_dishwasher", "compNote_atmosfair", "compNote_cleanhub",
-      "tabPlan", "planTitle", "addToPromise", "tryScenario", "alreadyPhone",
+      "planTitle", "addToPromise", "tryScenario", "alreadyPhone",
+      "doIt", "compensateIt", "compensateSub", "nextWhatif", "nextLevers",
+      "nextPromise", "nextCheckpoints", "leversTitle", "reviewTitle",
+      "checkpointsTitle", "installApp", "how4t", "how5t", "how6t",
     ];
     for (const key of dynamic) {
       for (const lang of ["en", "it", "de"] as const) {
         expect(STRINGS[lang][key], `${lang}/${key}`).toBeTruthy();
       }
     }
-    // Promise tab names exactly as agreed.
-    expect(STRINGS.en.tabPlan).toBe("Your promise");
-    expect(STRINGS.it.tabPlan).toBe("La tua promessa");
-    expect(STRINGS.de.tabPlan).toBe("Dein Versprechen");
+    // Step names exactly as agreed (2026-12-29).
+    expect(STRINGS.en.tabReport).toBe("Report");
+    expect(STRINGS.it.tabReport).toBe("Report");
+    expect(STRINGS.de.tabReport).toBe("Bericht");
+    expect(STRINGS.en.tabLevers).toBe("Other levers");
+    expect(STRINGS.it.tabLevers).toBe("Altre leve");
+    expect(STRINGS.de.tabLevers).toBe("Andere Hebel");
+    expect(STRINGS.en.tabPromise).toBe("Your promise");
+    expect(STRINGS.it.tabPromise).toBe("La tua promessa");
+    expect(STRINGS.de.tabPromise).toBe("Dein Versprechen");
+    expect(STRINGS.en.tabCheckpoints).toBe("Your checkpoints");
+    expect(STRINGS.it.tabCheckpoints).toBe("I tuoi checkpoint");
+    expect(STRINGS.de.tabCheckpoints).toBe("Deine Checkpoints");
+    expect(STRINGS.it.compensateIt).toBe("Compensalo");
+    expect(STRINGS.it.compensateSub).toContain("Non puoi ridurlo?");
+    for (const lang of ["en", "it", "de"] as const) {
+      expect(STRINGS[lang].cantDo).toBe(STRINGS[lang].compensateIt);
+    }
   });
 });

@@ -7,8 +7,12 @@ accounts — **euros, kg CO₂e and kg of waste** — compares you with a
 reference household like yours, and proposes the few Pareto moves that
 matter, each with how-to steps and a service that makes it easy.
 
-- Landing page at `/`, the app at `/app` (Scan · Results · Your promise ·
-  What if…? · Services · Sources).
+- Landing page at `/`, the app at `/app` — a 6-step journey: Scan → Report →
+  What if…? → Other levers → Your promise (final review) → Your checkpoints
+  (quarterly), plus Sources. Moves are chosen only in What if…? ("I'll do it"
+  or "Compensate it"); compensations are settled in Other levers.
+- Installable PWA: manifest, leaf-L icons rendered from code (no binaries in
+  the repo), network-first service worker; data stays on the device.
 - English (default), Italiano, Deutsch. Germany and Italy data.
 - **No account, no database, no env vars.** Data autosaves on the device
   (localStorage), with JSON export/import and delete. Postcode never leaves
