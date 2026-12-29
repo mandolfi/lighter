@@ -14,7 +14,7 @@ matter, each with how-to steps and a service that makes it easy.
   (localStorage), with JSON export/import and delete. Postcode never leaves
   the device; no external APIs are called.
 - Scan = reality, What if… = simulation, Your promise = a declared goal
-  with frozen baseline, quarterly check-ins and a year-end verdict.
+  with frozen baseline, quarterly check-ins and a final verdict after 12 months.
   Scenarios and promises never rewrite the scan.
 - Factors from official sources (UBA, ifeu, ADEME, Destatis, ISPRA,
   Eurostat…), each with source, year and perimeter in the Sources tab.

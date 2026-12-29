@@ -5,7 +5,7 @@
  * - Scan = reality (inputs). Only the user edits it.
  * - What if… = simulation. Never writes to the scan.
  * - Promise = commitment. Baseline frozen at declaration; quarterly
- *   check-ins ask what really changed; at year end the current scan is
+ *   check-ins ask what really changed; after 12 months the current scan is
  *   compared with the frozen baseline. The app never rewrites the scan.
  */
 import type { CategoryId, Triple } from "./model";
@@ -28,7 +28,7 @@ export interface PromiseHistoryEntry {
 
 export interface PromiseState {
   createdAt: string; // ISO date
-  deadline: string; // ISO date, 31 Dec of the promise year
+  deadline: string; // ISO date, 12 months after declaration
   actions: PromiseActionSnapshot[];
   baselineTotal: Triple;
   baselineByCategory: Record<CategoryId, Triple>;
@@ -37,25 +37,43 @@ export interface PromiseState {
   history: PromiseHistoryEntry[];
 }
 
-const iso = (d: Date) => d.toISOString().slice(0, 10);
-
-export function promiseDeadline(createdAt: string): string {
-  const year = new Date(createdAt + "T12:00:00").getFullYear();
-  return `${year}-12-31`;
+/** Add calendar months to an ISO date, clamping the day (29 Feb + 12 months -> 28 Feb). */
+export function addMonths(isoDate: string, months: number): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const target = new Date(Date.UTC(year, month - 1 + months, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  const clamped = Math.min(day, lastDay);
+  const mm = String(target.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(clamped).padStart(2, "0");
+  return `${target.getUTCFullYear()}-${mm}-${dd}`;
 }
 
-/** Quarterly check-in dates: +3/+6/+9 months from creation, then deadline. */
+/** A declared promise lasts 12 months from its start date. */
+export function promiseDeadline(createdAt: string): string {
+  return addMonths(createdAt, 12);
+}
+
+/** Quarterly check-ins at +3/+6/+9 months and final verification at +12 months. */
 export function checkinDates(p: PromiseState): string[] {
-  const start = new Date(p.createdAt + "T12:00:00");
-  const out: string[] = [];
-  for (const months of [3, 6, 9]) {
-    const d = new Date(start);
-    d.setMonth(d.getMonth() + months);
-    const s = iso(d);
-    if (s < p.deadline) out.push(s);
+  return [3, 6, 9, 12].map((months) => addMonths(p.createdAt, months));
+}
+
+/**
+ * Migrate a promise saved under the old rule (deadline 31 Dec of the start
+ * year) to start + 12 months. Baseline, actions and history are untouched;
+ * a check-in recorded on the old deadline moves to the new final date.
+ */
+export function migratePromise(p: PromiseState): PromiseState {
+  const deadline = promiseDeadline(p.createdAt);
+  if (p.deadline === deadline) return p;
+  const next: PromiseState = JSON.parse(JSON.stringify(p)) as PromiseState;
+  const oldFinal = next.checkins[p.deadline];
+  if (oldFinal) {
+    next.checkins[deadline] = { ...oldFinal, ...(next.checkins[deadline] ?? {}) };
+    delete next.checkins[p.deadline];
   }
-  out.push(p.deadline);
-  return out;
+  next.deadline = deadline;
+  return next;
 }
 
 export function createPromise(
@@ -148,7 +166,7 @@ export interface PromiseVerdict {
   actions: Array<{ id: string; status: CheckinStatus | "unknown" }>;
 }
 
-/** Year-end (or progress) verdict: current reality vs frozen baseline. */
+/** Final 12-month (or progress) verdict: current reality vs frozen baseline. */
 export function promiseVerdict(p: PromiseState, currentTotal: Triple, today: string): PromiseVerdict {
   const { absolute } = promiseTarget(p);
   const actual: Triple = {
@@ -160,7 +178,7 @@ export function promiseVerdict(p: PromiseState, currentTotal: Triple, today: str
   const quarters = checkinDates(p);
   const lastQuarter = quarters[quarters.length - 1];
   return {
-    due: today >= p.deadline,
+    due: today >= promiseDeadline(p.createdAt),
     promised: absolute,
     actual,
     keptPct: {

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { calculate, defaultState, referenceCalc } from "@/lib/model";
+import { FACTORS, anchorsFor, calculate, defaultState, referenceCalc } from "@/lib/model";
+import { deviceContributors, sumContributors } from "@/lib/helper";
 import { ALREADY_DONE_KEYS, buildActions, simulatedByCategory } from "@/lib/actions";
 import { buildChartRows, compositionShares } from "@/lib/chart";
 import {
-  checkinDates, createPromise, modifyPromise, promiseTarget,
-  promiseVerdict, recordCheckin,
+  addMonths, checkinDates, createPromise, migratePromise, modifyPromise,
+  promiseDeadline, promiseTarget, promiseVerdict, recordCheckin,
 } from "@/lib/promise";
 import { servicesFor, sortServicesByExcess } from "@/lib/services";
 import { STRINGS, t } from "@/lib/i18n";
@@ -36,7 +37,7 @@ describe("scenario & promise never touch the scan (reality)", () => {
   });
 });
 
-describe("promise: baseline frozen, goal, check-ins, year-end verdict", () => {
+describe("promise: baseline frozen, goal, check-ins, 12-month verdict", () => {
   const setup = () => {
     const s = defaultState();
     const calc = calculate(s.country, s.inputs, s.devices);
@@ -47,12 +48,56 @@ describe("promise: baseline frozen, goal, check-ins, year-end verdict", () => {
     return { s, calc, promise };
   };
 
-  it("deadline is 31 Dec of the promise year, check-ins quarterly", () => {
+  it("deadline is 12 months after declaration, check-ins at +3/+6/+9/+12", () => {
     const { promise } = setup();
-    expect(promise.deadline).toBe("2027-12-31");
+    expect(promise.deadline).toBe("2028-01-15");
     expect(checkinDates(promise)).toEqual([
-      "2027-04-15", "2027-07-15", "2027-10-15", "2027-12-31",
+      "2027-04-15", "2027-07-15", "2027-10-15", "2028-01-15",
     ]);
+  });
+
+  it("declared 29 Dec 2026 -> deadline 29 Dec 2027, not 31 Dec 2026", () => {
+    const { calc } = setup();
+    const p = createPromise("2026-12-29", [], calc.total, calc.byCategory);
+    expect(p.deadline).toBe("2027-12-29");
+    expect(checkinDates(p)).toEqual([
+      "2027-03-29", "2027-06-29", "2027-09-29", "2027-12-29",
+    ]);
+    expect(promiseVerdict(p, calc.total, "2026-12-31").due).toBe(false);
+    expect(promiseVerdict(p, calc.total, "2027-12-28").due).toBe(false);
+    expect(promiseVerdict(p, calc.total, "2027-12-29").due).toBe(true);
+  });
+
+  it("leap day and month-end starts clamp to the last valid day", () => {
+    expect(promiseDeadline("2028-02-29")).toBe("2029-02-28");
+    expect(addMonths("2028-02-29", 3)).toBe("2028-05-29");
+    expect(addMonths("2027-01-31", 3)).toBe("2027-04-30");
+    expect(addMonths("2026-12-29", 12)).toBe("2027-12-29");
+  });
+
+  it("migrates an old 31-Dec promise to start + 12 months, losing nothing", () => {
+    const { calc, promise } = setup();
+    const old = {
+      ...promise,
+      createdAt: "2026-12-29",
+      deadline: "2026-12-31",
+      checkins: {
+        "2026-12-31": { [promise.actions[0].id]: "done" as const },
+        "2027-03-29": { [promise.actions[1].id]: "partial" as const },
+      },
+    };
+    const migrated = migratePromise(old);
+    expect(migrated.deadline).toBe("2027-12-29");
+    expect(migrated.baselineTotal).toEqual(old.baselineTotal);
+    expect(migrated.baselineByCategory).toEqual(old.baselineByCategory);
+    expect(migrated.actions.map((a) => a.id)).toEqual(old.actions.map((a) => a.id));
+    expect(migrated.actions.map((a) => a.effect.co2e)).toEqual(old.actions.map((a) => a.effect.co2e));
+    expect(migrated.history).toEqual(old.history);
+    expect(migrated.checkins["2027-12-29"][promise.actions[0].id]).toBe("done");
+    expect(migrated.checkins["2027-03-29"][promise.actions[1].id]).toBe("partial");
+    expect(migrated.checkins["2026-12-31"]).toBeUndefined();
+    expect(migratePromise(migrated)).toEqual(migrated);
+    void calc;
   });
 
   it("baseline stays frozen when the scan later changes", () => {
@@ -93,7 +138,8 @@ describe("promise: baseline frozen, goal, check-ins, year-end verdict", () => {
     const mid = promiseVerdict(p, current, "2027-06-01");
     expect(mid.due).toBe(false);
     expect(mid.actual.co2e).toBeCloseTo(100, 5);
-    const end = promiseVerdict(p, current, "2028-01-02");
+    expect(promiseVerdict(p, current, "2027-12-31").due).toBe(false);
+    const end = promiseVerdict(p, current, "2028-01-15");
     expect(end.due).toBe(true);
     expect(end.actions[0].status).toBe("done");
     expect(end.actions[1].status).toBe("no");
@@ -172,5 +218,64 @@ describe("services: explained, localised, excess categories first", () => {
         expect(t(lang, key).length).toBeGreaterThan(5);
       }
     }
+  });
+});
+
+describe("why helpers: localised, derivation matches model, read-only", () => {
+  it("helper, anchor and factor texts exist in en/it/de", () => {
+    const cats = ["home", "food", "mobility", "travel", "waste", "devices", "purchases", "work"];
+    for (const lang of ["en", "it", "de"] as const) {
+      expect(STRINGS[lang].whyBtn).toBeTruthy();
+      for (const cat of cats) {
+        expect(STRINGS[lang][`help_${cat}_idea`], `${lang}/${cat} idea`).toBeTruthy();
+        expect(STRINGS[lang][`help_${cat}_levers`], `${lang}/${cat} levers`).toBeTruthy();
+      }
+      for (const key of ["anchorMunich", "anchorGermanyCo2", "anchorGermanyWaste", "anchorLombardy", "anchorItalyGap"]) {
+        expect(STRINGS[lang][key], `${lang}/${key}`).toBeTruthy();
+      }
+      for (const f of FACTORS) {
+        const base = `factor_${f.id.replaceAll("-", "_")}`;
+        for (const suffix of ["title", "value", "source", "perimeter"]) {
+          expect(STRINGS[lang][`${base}_${suffix}`], `${lang}/${base}_${suffix}`).toBeTruthy();
+        }
+      }
+    }
+    expect(STRINGS.it.whyBtn).toBe("Perché?");
+    expect(STRINGS.de.whyBtn).toBe("Warum?");
+    expect(STRINGS.it.anchorGermanyCo2).toContain("Germania");
+    expect(STRINGS.it.anchorGermanyWaste).toContain("Rifiuti domestici Germania");
+    expect(STRINGS.it.help_devices_idea).toContain("Consumo poca corrente");
+    expect(STRINGS.it.help_devices_idea).toContain("770");
+    for (const cat of cats) {
+      expect(STRINGS.it[`help_${cat}_idea`]).not.toBe(STRINGS.en[`help_${cat}_idea`]);
+      expect(STRINGS.de[`help_${cat}_idea`]).not.toBe(STRINGS.en[`help_${cat}_idea`]);
+    }
+    expect(anchorsFor("DE", "80331")).toEqual(["anchorMunich", "anchorGermanyCo2", "anchorGermanyWaste"]);
+  });
+
+  it("device contributors sum to the devices category, biggest first", () => {
+    const s = defaultState();
+    s.devices.phone.replaceYears = 5;
+    const calc = calculate(s.country, s.inputs, s.devices);
+    const list = deviceContributors(s);
+    const sum = sumContributors(list);
+    expect(sum.co2e).toBeCloseTo(calc.byCategory.devices.co2e, 6);
+    expect(sum.waste).toBeCloseTo(calc.byCategory.devices.waste, 6);
+    expect(sum.eur).toBeCloseTo(calc.byCategory.devices.eur, 6);
+    expect(list[0].id).toBe("tv");
+    expect(list[0].co2e).toBeCloseTo(770 / 9, 6);
+    const phone = list.find((c) => c.id === "phone")!;
+    expect(phone.co2e).toBeCloseTo((57 * phone.count) / 5, 6);
+    const sorted = [...list].sort((a, b) => b.co2e - a.co2e);
+    expect(list.map((c) => c.id)).toEqual(sorted.map((c) => c.id));
+  });
+
+  it("reading helper facts does not modify scan, scenario or promise", () => {
+    const s = defaultState();
+    s.scenarioSelected = ["thermo"];
+    const before = JSON.stringify(s);
+    deviceContributors(s);
+    anchorsFor(s.country, "80331");
+    expect(JSON.stringify(s)).toBe(before);
   });
 });

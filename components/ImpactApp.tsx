@@ -5,17 +5,21 @@ import Link from "next/link";
 import { APP_NAME, STORAGE_KEY } from "@/lib/config";
 import { fmt, fmtEur, howSteps, t } from "@/lib/i18n";
 import {
-  AppState, CategoryId, Country, DEVICES, FACTORS, Inputs, Lang, Level, Triple,
-  anchorsFor, calculate, defaultState, placeForPostcode, presetInputs, referenceCalc,
+  AppState, CAR_FACTOR, CategoryId, Country, DEVICES, FACTORS, GRID_FACTOR,
+  GREEN_TARIFF_FACTOR, HEAT_FACTOR, ITEM_KG, Inputs, Lang, Level, TRANSIT_FACTOR,
+  Triple, anchorsFor, calculate, defaultState, foodFactors, hotelFactorFor,
+  placeForPostcode, presetInputs, referenceCalc, travelPkm, wasteBagKgYear,
 } from "@/lib/model";
+import { deviceContributors } from "@/lib/helper";
 import {
   ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, alreadyDone, buildActions,
   compensationCostKg, otherMoves, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import { ChartSeries, Register, buildChartRows, compositionShares } from "@/lib/chart";
 import {
-  checkinDates, createPromise, modifyPromise, promiseProjectedByCategory,
-  promiseProjectedTotal, promiseTarget, promiseVerdict, recordCheckin,
+  checkinDates, createPromise, migratePromise, modifyPromise, promiseDeadline,
+  promiseProjectedByCategory, promiseProjectedTotal, promiseTarget, promiseVerdict,
+  recordCheckin,
 } from "@/lib/promise";
 import { servicesFor, sortServicesByExcess } from "@/lib/services";
 import { LangSwitch } from "./Landing";
@@ -58,9 +62,14 @@ function sanitise(parsed: unknown): AppState | null {
     // Older exports have no scenario/promise: default them, never break import.
     if (!Array.isArray(merged.scenarioSelected)) merged.scenarioSelected = [];
     if (!Array.isArray(merged.planSelected)) merged.planSelected = [];
-    const pr = merged.promise as { actions?: unknown; baselineTotal?: unknown; deadline?: unknown } | null;
-    if (!pr || !Array.isArray(pr.actions) || !pr.baselineTotal || typeof pr.deadline !== "string") {
+    const pr = merged.promise as { actions?: unknown; baselineTotal?: unknown; createdAt?: unknown; deadline?: unknown } | null;
+    if (!pr || !Array.isArray(pr.actions) || !pr.baselineTotal
+      || typeof pr.createdAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pr.createdAt)
+      || typeof pr.deadline !== "string") {
       merged.promise = null;
+    } else {
+      // Saved/imported promises from the old 31-Dec rule move to start + 12 months.
+      merged.promise = merged.promise ? migratePromise(merged.promise) : null;
     }
     return merged;
   } catch { return null; }
@@ -193,6 +202,125 @@ function Section({ id, title, cat, children }: { id: string; title: string; cat?
     <div className="sec-body">{children}</div>
   </details>
 );
+}
+
+
+/* ---------- "Why?" mini-lesson per category (read-only) ---------- */
+function WhyHelper({ cat }: { cat: CategoryId }) {
+  const { state, T, lang, calc, benchmark } = useContext(Ctx)!;
+  const [open, setOpen] = useState(false);
+  const i = state.inputs;
+  const fill = (key: string, vals: Record<string, string | number>) =>
+    Object.entries(vals).reduce((txt, [k, v]) => txt.replaceAll(`{${k}}`, String(v)), T(key));
+  const n = (v: number, d = 0) => fmt(lang, v, d);
+  const f3 = (v: number) => fmt(lang, v, 3);
+
+  let numbers: React.ReactNode = null;
+  if (cat === "home") {
+    const grid = Math.max(0, i.electricityKwh - i.solarKwh);
+    const gridFactor = i.greenTariff ? GREEN_TARIFF_FACTOR : GRID_FACTOR[state.country];
+    numbers = <>
+      <p>{fill("help_home_numbers", { grid: n(grid), gridFactor: f3(gridFactor), heat: n(i.heatingKwh), heatFactor: f3(HEAT_FACTOR[i.heatingFuel]), co2: n(calc.byCategory.home.co2e), solar: n(i.solarKwh) })}</p>
+      {i.heatingFuel === "wood" && <p>{T("help_home_wood")}</p>}
+    </>;
+  } else if (cat === "food") {
+    const f = foodFactors(state.country);
+    const items: Array<[string, number, number]> = [
+      ["beef", i.beefKgWeek * 52, f.beef], ["pork", i.porkKgWeek * 52, f.pork],
+      ["poultry", i.poultryKgWeek * 52, f.poultry], ["cheese", i.cheeseKgWeek * 52, f.cheese],
+      ["milk", i.milkLWeek * 52, f.milk], ["eggs", i.eggsWeek * 0.06 * 52, f.eggs],
+      ["bread", i.breadKgWeek * 52, f.bread], ["legumes", i.legumesKgWeek * 52, f.legumes],
+    ];
+    const [itemKey, kg, factor] = items.sort((a, b) => b[1] * b[2] - a[1] * a[2])[0];
+    numbers = <>
+      <p>{fill("help_food_numbers", { item: T(itemKey), kg: n(kg), factor: n(factor, 2), co2: n(kg * factor), total: n(calc.byCategory.food.co2e) })}</p>
+      <p>{T(state.country === "DE" ? "help_food_range_de" : "help_food_range_it")}</p>
+    </>;
+  } else if (cat === "mobility") {
+    const pkm = i.transitTripKm * i.transitDaysYear * i.transitPeople;
+    numbers = <p>{fill("help_mobility_numbers", {
+      carKm: n(i.carKm), carFactor: f3(CAR_FACTOR[i.carFuel]), carCo2: n(i.carKm * CAR_FACTOR[i.carFuel]),
+      pkm: n(pkm), transitFactor: f3(TRANSIT_FACTOR), transitCo2: n(pkm * TRANSIT_FACTOR),
+    })}</p>;
+  } else if (cat === "travel") {
+    const pkm = travelPkm(i.tripsNational, i.travelPeople, i.kmNational)
+      + travelPkm(i.tripsContinental, i.travelPeople, i.kmContinental)
+      + travelPkm(i.tripsIntercontinental, i.travelPeople, i.kmIntercontinental);
+    const hotelFactor = hotelFactorFor(state.country, i.hotelStars);
+    numbers = <p>{fill("help_travel_numbers", {
+      pkm: n(pkm), nights: n(i.hotelNights), hotelFactor: n(hotelFactor, 1),
+      hotelCo2: n(i.hotelNights * hotelFactor), nonCo2: n(calc.flightNonCo2),
+      total: n(calc.byCategory.travel.co2e),
+    })}</p>;
+  } else if (cat === "waste") {
+    const streams: Array<[string, number, number]> = [
+      ["streamResidual", i.bagsResidual, i.kgBagResidual], ["streamBio", i.bagsBio, i.kgBagBio],
+      ["streamGlass", i.bagsGlass, i.kgBagGlass], ["streamPlastic", i.bagsPlastic, i.kgBagPlastic],
+      ["streamPaper", i.bagsPaper, i.kgBagPaper], ["streamMetal", i.bagsMetal, i.kgBagMetal],
+    ];
+    const [streamKey, bags, kg] = streams.sort((a, b) => wasteBagKgYear(b[1], b[2]) - wasteBagKgYear(a[1], a[2]))[0];
+    numbers = <p>{fill("help_waste_numbers", {
+      stream: T(streamKey), bags: n(bags, 1), kg: n(kg, 1),
+      yr: n(wasteBagKgYear(bags, kg)), total: n(calc.byCategory.waste.waste),
+    })}</p>;
+  } else if (cat === "devices") {
+    const contributors = deviceContributors(state);
+    const phone = contributors.find((c) => c.id === "phone");
+    numbers = <>
+      <p>{T("help_devices_numbers")}</p>
+      <ul className="why-list">
+        {contributors.slice(0, 3).map((c) => (
+          <li key={c.id}>
+            <b>{T("device_" + c.id)}</b>{c.count > 1 ? ` ×${c.count}` : ""}: {n(c.embodiedKg)} kg CO₂e
+            {c.count > 1 ? ` ×${c.count}` : ""} ÷ {n(c.replaceYears)} {T("unitYears")} ={" "}
+            <b>{n(c.co2e)} kg CO₂e{T("unitPerYear")}</b> · {n(c.waste, 1)} kg e-waste{T("unitPerYear")} ·{" "}
+            {fmtEur(lang, c.eur)}{T("unitPerYear")}
+          </li>
+        ))}
+      </ul>
+      <p>{fill("help_devices_total", {
+        total: n(calc.byCategory.devices.co2e), waste: n(calc.byCategory.devices.waste, 1),
+        ref: n(benchmark.byCategory.devices.co2e),
+      })}</p>
+      {phone && phone.replaceYears >= 5 && (
+        <p>✓ {fill("help_devices_phone", { years: n(phone.replaceYears), co2: n(phone.co2e) })}</p>
+      )}
+    </>;
+  } else if (cat === "purchases") {
+    const replacements = deviceContributors(state)
+      .reduce((acc, c) => acc + c.count / c.replaceYears, 0);
+    const genericElectronics = Math.max(0, i.electronicsItems - replacements);
+    const gridFactor = i.greenTariff ? GREEN_TARIFF_FACTOR : GRID_FACTOR[state.country];
+    numbers = <p>{fill("help_purchases_numbers", {
+      total: n(calc.byCategory.purchases.waste),
+      clothes: n(i.clothesItems * ITEM_KG.clothes),
+      electronics: n(genericElectronics * ITEM_KG.electronics),
+      furniture: n(i.furnitureItems * ITEM_KG.furniture),
+      other: n(i.otherItems * ITEM_KG.other), pets: n(i.petsKgYear),
+      kwh: n(i.secondHomeKwh), co2: n(i.secondHomeKwh * gridFactor),
+    })}</p>;
+  } else {
+    numbers = <p>{fill("help_work_numbers", {
+      carKm: n(i.workCarKm), carFactor: f3(CAR_FACTOR[i.carFuel]),
+      flights: n(i.workFlights), co2: n(calc.work.co2e),
+    })}</p>;
+  }
+
+  return (
+    <div className="why">
+      <button type="button" className="btn small ghost why-btn" aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}>
+        {T("whyBtn")} {open ? "▾" : "▸"}
+      </button>
+      {open && (
+        <div className="why-box">
+          <p><b>{T("whyIdea")}.</b> {T(`help_${cat}_idea`)}</p>
+          <div><b>{T("whyNumbers")}.</b>{numbers}</div>
+          <p><b>{T("whyLevers")}.</b> {T(`help_${cat}_levers`)}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /* ---------- action card ---------- */
@@ -421,7 +549,16 @@ export default function ImpactApp() {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const restored = sanitise(JSON.parse(raw));
-        if (restored) { setState(restored); setSaveStatus("restored"); }
+        if (restored) {
+          setState(restored); setSaveStatus("restored");
+          // Persist migrations (e.g. promise deadline -> start + 12 months).
+          try {
+            const payload = { schema: 1, savedAt: new Date().toISOString(), data: restored };
+            if (JSON.stringify(payload.data) !== JSON.stringify(JSON.parse(raw).data)) {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+            }
+          } catch { /* storage unavailable */ }
+        }
         else { localStorage.removeItem(STORAGE_KEY); setSaveStatus("corrupt"); }
       }
     } catch { setSaveStatus("corrupt"); }
@@ -449,7 +586,7 @@ export default function ImpactApp() {
     () => referenceCalc(state.country, state.inputs.people, state.level),
     [state.country, state.inputs.people, state.level],
   );
-  const place = placeForPostcode(state.country, state.inputs.postcode);
+  const place = placeForPostcode(state.country, state.inputs.postcode, lang);
   const placeLabel = place?.city
     ? `${place.city}${state.inputs.postcode ? ` (${state.inputs.postcode})` : ""}`
     : place?.region ?? state.country;
@@ -887,7 +1024,7 @@ export default function ImpactApp() {
               <span className="pin" style={{ left: `${Math.min(96, Math.max(4, (calc.total.co2e / Math.max(1, benchmark.total.co2e)) * 50))}%` }}>{T("yours")}</span>
             </div>
             <div className="scale-labels"><span>{T("levelEssential")}</span><span>{T("levelMedium")}</span><span>{T("levelComfort")}</span><span>{T("levelLuxus")}</span></div>
-            {anchorsFor(state.country, i.postcode).map((a) => <p key={a} className="small muted">⚓ {a}</p>)}
+            {anchorsFor(state.country, i.postcode).map((a) => <p key={a} className="small muted">⚓ {T(a)}</p>)}
           </div>
 
           {(Object.keys(calc.byCategory) as CategoryId[])
@@ -923,6 +1060,7 @@ export default function ImpactApp() {
                       (cat === "devices" && d === "phone5")).map((d) => (
                       <p key={d} className="info">✓ {T(ALREADY_DONE_KEYS[d] ?? d)}</p>
                     ))}
+                    <WhyHelper cat={cat} />
                     <h4>🌱 {T("coachReduce")}</h4>
                     {catActions(state, cat).slice(0, 4).map((a) => <ActionCard key={a.id} a={a} />)}
                     <h4>🤝 {T("servicesHelp")}</h4>
@@ -944,6 +1082,7 @@ export default function ImpactApp() {
             <h3 style={{ marginTop: 0 }}>{T("secWork")}</h3>
             {tripleLine(lang, T, calc.work, benchmark.work)}
             <p className="muted small">{T("workIntro")}</p>
+            <WhyHelper cat="work" />
           </div>
 
           <div className="card">
@@ -998,6 +1137,7 @@ export default function ImpactApp() {
                       −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e{T("unitPerYear")} ·{" "}
                       −{fmt(lang, Math.abs(draftSums.waste))} kg{T("unitPerYear")}
                     </p>
+                    <p className="small muted">{T("promiseDuration")} <b>{promiseDeadline(today)}</b></p>
                     <button className="btn" onClick={declarePromise}>{T("promiseFix")} →</button>
                   </>
                 ) : <p className="muted">{T("promiseEmpty")}</p>}
@@ -1053,6 +1193,7 @@ export default function ImpactApp() {
                     <div key={q} style={{ borderTop: "1px dashed var(--line)", paddingTop: 10, marginTop: 10 }}>
                       <b>{q}</b>{" "}
                       <span className="chip role-reduce">{q <= today ? T("checkinDue") : T("checkinNext")}</span>
+                      {q === promise.deadline && <span className="chip">{T("promiseFinalCheck")}</span>}
                       {promise.actions.map((a) => (
                         <div key={a.id} className="field">
                           <label>{actionTitle(a.id)}</label>
@@ -1213,8 +1354,10 @@ export default function ImpactApp() {
               <tbody>
                 {FACTORS.map((f) => (
                   <tr key={f.id}>
-                    <td><a href={f.url} target="_blank" rel="noreferrer">{f.id} ↗</a></td>
-                    <td>{f.value}</td><td>{f.source}</td><td>{f.perimeter}</td>
+                    <td><a href={f.url} target="_blank" rel="noreferrer">{T(`factor_${f.id.replaceAll("-", "_")}_title`)} ↗</a></td>
+                    <td>{T(`factor_${f.id.replaceAll("-", "_")}_value`)}</td>
+                    <td>{T(`factor_${f.id.replaceAll("-", "_")}_source`)}</td>
+                    <td>{T(`factor_${f.id.replaceAll("-", "_")}_perimeter`)}</td>
                   </tr>
                 ))}
               </tbody>

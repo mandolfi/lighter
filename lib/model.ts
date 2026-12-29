@@ -452,7 +452,7 @@ export function deviceAmortised(def: DeviceDef, s: DeviceState): Triple & { repl
   };
 }
 
-const MODE_FACTOR: Record<TravelMode, number> = {
+export const MODE_FACTOR: Record<TravelMode, number> = {
   flight: 0.15 * 1.7, // CO₂e incl. non-CO₂; CO₂ part tracked separately below
   train: 0.03546,
   bus: 0.10385,
@@ -471,7 +471,18 @@ export interface CalcResult {
   purchasesBreakdownEur: { clothes: number; home: number; other: number };
 }
 
-const ITEM_KG = { clothes: 0.5, electronics: 5, furniture: 8, other: 0.5 };
+export const ITEM_KG = { clothes: 0.5, electronics: 5, furniture: 8, other: 0.5 };
+export const GRID_FACTOR: Record<Country, number> = { DE: 0.353, IT: 0.1926 };
+export const GREEN_TARIFF_FACTOR = 0.05;
+export const HEAT_FACTOR: Record<Inputs["heatingFuel"], number> = {
+  gas: 0.201, oil: 0.266, heatpump: 0.11, district: 0.18, wood: 0,
+};
+export const CAR_FACTOR: Record<Inputs["carFuel"], number> = {
+  petrol: 0.19, diesel: 0.17, hybrid: 0.12, electric: 0.06,
+};
+export const TRANSIT_FACTOR = 0.03546; // kg CO2e per passenger-km (train/bus mix in model)
+export const hotelFactorFor = (country: Country, stars: number): number =>
+  country === "DE" ? (stars >= 5 ? 26.1 : stars >= 4 ? 17.3 : 10.8) : 14.3;
 
 export function calculate(country: Country, i: Inputs, devices: Record<string, DeviceState>): CalcResult {
   const f = foodFactors(country);
@@ -482,8 +493,8 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
 
   // Home
   const gridKwh = Math.max(0, i.electricityKwh - i.solarKwh);
-  const gridFactor = i.greenTariff ? 0.05 : country === "DE" ? 0.353 : 0.1926;
-  const heatFactor = { gas: 0.201, oil: 0.266, heatpump: 0.11, district: 0.18, wood: 0 }[i.heatingFuel];
+  const gridFactor = i.greenTariff ? GREEN_TARIFF_FACTOR : GRID_FACTOR[country];
+  const heatFactor = HEAT_FACTOR[i.heatingFuel];
   by.home = {
     eur: i.electricityKwh * i.electricityEurPerKwh + i.heatingKwh * i.heatingEurPerKwh,
     co2e: gridKwh * gridFactor + i.heatingKwh * heatFactor,
@@ -499,11 +510,11 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   by.food = { eur: i.foodSpendEurMonth * 12, co2e: foodCo2, waste: 0 };
 
   // Mobility: car vehicle-km once; transit passenger-km summed.
-  const carFactor = { petrol: 0.19, diesel: 0.17, hybrid: 0.12, electric: 0.06 }[i.carFuel];
+  const carFactor = CAR_FACTOR[i.carFuel];
   const transitPkm = i.transitTripKm * i.transitDaysYear * i.transitPeople;
   by.mobility = {
     eur: (i.carCostEurMonth + i.transitCostEurMonth) * 12,
-    co2e: i.carKm * carFactor + transitPkm * 0.03546,
+    co2e: i.carKm * carFactor + transitPkm * TRANSIT_FACTOR,
     waste: 0,
   };
 
@@ -530,7 +541,7 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
       flightNonCo2 += pkm * FLIGHT_CO2_PER_PKM * 0.7;
     }
   }
-  const hotelFactor = country === "DE" ? (i.hotelStars >= 5 ? 26.1 : i.hotelStars >= 4 ? 17.3 : 10.8) : 14.3;
+  const hotelFactor = hotelFactorFor(country, i.hotelStars);
   travelCo2e += i.hotelNights * hotelFactor;
   travelEur += i.hotelNights * (i.hotelStars >= 4 ? 160 : 110);
   by.travel = { eur: travelEur, co2e: travelCo2e, waste: 0 };
@@ -638,30 +649,74 @@ const IT_PLACES: Array<[string, string, string]> = [
   ["90133", "Palermo", "Sicily"], ["70121", "Bari", "Apulia"],
 ];
 
-export function placeForPostcode(country: Country, postcode: string): { city: string; region: string } | null {
+const PLACE_NAMES: Record<string, Record<Lang, string>> = {
+  Munich: { en: "Munich", it: "Monaco di Baviera", de: "München" },
+  Berlin: { en: "Berlin", it: "Berlino", de: "Berlin" },
+  Hamburg: { en: "Hamburg", it: "Amburgo", de: "Hamburg" },
+  Cologne: { en: "Cologne", it: "Colonia", de: "Köln" },
+  "Frankfurt am Main": { en: "Frankfurt am Main", it: "Francoforte sul Meno", de: "Frankfurt am Main" },
+  Stuttgart: { en: "Stuttgart", it: "Stoccarda", de: "Stuttgart" },
+  "Düsseldorf": { en: "Düsseldorf", it: "Düsseldorf", de: "Düsseldorf" },
+  Leipzig: { en: "Leipzig", it: "Lipsia", de: "Leipzig" },
+  Dresden: { en: "Dresden", it: "Dresda", de: "Dresden" },
+  Hannover: { en: "Hannover", it: "Hannover", de: "Hannover" },
+  Nuremberg: { en: "Nuremberg", it: "Norimberga", de: "Nürnberg" },
+  Oberbayern: { en: "Upper Bavaria", it: "Alta Baviera", de: "Oberbayern" },
+  "Nordrhein-Westfalen": { en: "North Rhine-Westphalia", it: "Renania Settentrionale-Vestfalia", de: "Nordrhein-Westfalen" },
+  Hessen: { en: "Hesse", it: "Assia", de: "Hessen" },
+  "Baden-Württemberg": { en: "Baden-Württemberg", it: "Baden-Württemberg", de: "Baden-Württemberg" },
+  Sachsen: { en: "Saxony", it: "Sassonia", de: "Sachsen" },
+  Niedersachsen: { en: "Lower Saxony", it: "Bassa Sassonia", de: "Niedersachsen" },
+  Bayern: { en: "Bavaria", it: "Baviera", de: "Bayern" },
+  Milan: { en: "Milan", it: "Milano", de: "Mailand" },
+  Rome: { en: "Rome", it: "Roma", de: "Rom" },
+  Turin: { en: "Turin", it: "Torino", de: "Turin" },
+  Bologna: { en: "Bologna", it: "Bologna", de: "Bologna" },
+  Florence: { en: "Florence", it: "Firenze", de: "Florenz" },
+  Naples: { en: "Naples", it: "Napoli", de: "Neapel" },
+  Venice: { en: "Venice", it: "Venezia", de: "Venedig" },
+  Genoa: { en: "Genoa", it: "Genova", de: "Genua" },
+  Palermo: { en: "Palermo", it: "Palermo", de: "Palermo" },
+  Bari: { en: "Bari", it: "Bari", de: "Bari" },
+  Lombardy: { en: "Lombardy", it: "Lombardia", de: "Lombardei" },
+  Lazio: { en: "Lazio", it: "Lazio", de: "Latium" },
+  Piedmont: { en: "Piedmont", it: "Piemonte", de: "Piemont" },
+  "Emilia-Romagna": { en: "Emilia-Romagna", it: "Emilia-Romagna", de: "Emilia-Romagna" },
+  Tuscany: { en: "Tuscany", it: "Toscana", de: "Toskana" },
+  Campania: { en: "Campania", it: "Campania", de: "Kampanien" },
+  Veneto: { en: "Veneto", it: "Veneto", de: "Venetien" },
+  Liguria: { en: "Liguria", it: "Liguria", de: "Ligurien" },
+  Sicily: { en: "Sicily", it: "Sicilia", de: "Sizilien" },
+  Apulia: { en: "Apulia", it: "Puglia", de: "Apulien" },
+};
+const placeName = (name: string, lang: Lang) => PLACE_NAMES[name]?.[lang] ?? name;
+
+export function placeForPostcode(
+  country: Country, postcode: string, lang: Lang = "en",
+): { city: string; region: string } | null {
   const pc = postcode.trim();
   if (!pc) return null;
   const table = country === "DE" ? DE_PLACES : IT_PLACES;
   const exact = table.find(([p]) => p === pc);
-  if (exact) return { city: exact[1], region: exact[2] };
+  if (exact) return { city: placeName(exact[1], lang), region: placeName(exact[2], lang) };
   // Region-only fallback by prefix, never invent a city.
   const prefix = table.find(([p]) => p.slice(0, 2) === pc.slice(0, 2));
-  return prefix ? { city: "", region: prefix[2] } : null;
+  return prefix ? { city: "", region: placeName(prefix[2], lang) } : null;
 }
 
-/** Official contextual anchors (perimeter-labelled in UI). */
+/**
+ * Official contextual anchors (perimeter-labelled in UI).
+ * Returns i18n keys — the UI renders them in the chosen language.
+ */
 export function anchorsFor(country: Country, postcode: string): string[] {
-  const place = placeForPostcode(country, postcode);
+  const pc = postcode.trim();
   const out: string[] = [];
   if (country === "DE") {
-    if (place?.city === "Munich")
-      out.push("Munich: 4.9 t CO₂e/inhabitant (2022, territorial BISKO — not comparable 1:1 with a consumption footprint).");
-    out.push("Germany: 9.8 t CO₂e/person consumption footprint (BMUKN/UBA).");
-    out.push("Household waste Germany: 433 kg/person (2023, Destatis).");
+    if (pc === "80331") out.push("anchorMunich");
+    out.push("anchorGermanyCo2", "anchorGermanyWaste");
   } else {
-    if (place?.region === "Lombardy")
-      out.push("Lombardy waste: 483.1 kg/inhabitant/year, €158.15/inhabitant/year (ISPRA Catasto Rifiuti 2025, sampled municipalities).");
-    out.push("No official local CO₂ consumption anchor for Italy in scope — declared gap, not estimated.");
+    if (pc.startsWith("20")) out.push("anchorLombardy");
+    out.push("anchorItalyGap");
   }
   return out;
 }
