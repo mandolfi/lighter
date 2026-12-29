@@ -15,7 +15,7 @@ const IMG = {
 
 export function LangSwitch({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   return (
-    <div className="langswitch" role="group" aria-label="Language">
+    <div className="langswitch" role="group" aria-label={t(lang, "language")}>
       {(["en", "it", "de"] as Lang[]).map((l) => (
         <button key={l} className={lang === l ? "on" : ""} onClick={() => setLang(l)}>
           {l.toUpperCase()}
@@ -102,7 +102,7 @@ export default function Landing() {
               <div className="big">kg CO₂e</div><p>{T("tripleCo2Sub")}</p>
             </div>
             <div className="triple-card">
-              <span className="dot" style={{ background: "var(--terra)" }} /><b>{T("tripleWaste")}</b>
+              <span className="dot" style={{ background: "#bc6c25" }} /><b>{T("tripleWaste")}</b>
               <div className="big">kg</div><p>{T("tripleWasteSub")}</p>
             </div>
           </div>
@@ -131,7 +131,7 @@ export default function Landing() {
         </section>
 
         <section className="band" id="coach">
-          <div className="eyebrow" style={{ color: "var(--ochre)" }}>{T("navCoach")}</div>
+          <div className="eyebrow" style={{ color: "#cde6ae" }}>{T("navCoach")}</div>
           <h2>{T("coachTitle")}</h2>
           <p className="sub">{T("coachSub")}</p>
           <Link className="btn" href="/app" style={{ marginTop: 18 }}>{T("ctaStart")} →</Link>

@@ -7,12 +7,15 @@ accounts — **euros, kg CO₂e and kg of waste** — compares you with a
 reference household like yours, and proposes the few Pareto moves that
 matter, each with how-to steps and a service that makes it easy.
 
-- Landing page at `/`, the app at `/app` (Scan · Results · Your plan ·
+- Landing page at `/`, the app at `/app` (Scan · Results · Your promise ·
   What if…? · Services · Sources).
 - English (default), Italiano, Deutsch. Germany and Italy data.
 - **No account, no database, no env vars.** Data autosaves on the device
   (localStorage), with JSON export/import and delete. Postcode never leaves
   the device; no external APIs are called.
+- Scan = reality, What if… = simulation, Your promise = a declared goal
+  with frozen baseline, quarterly check-ins and a year-end verdict.
+  Scenarios and promises never rewrite the scan.
 - Factors from official sources (UBA, ifeu, ADEME, Destatis, ISPRA,
   Eurostat…), each with source, year and perimeter in the Sources tab.
   Local central values, never silent global worst cases. Contributions

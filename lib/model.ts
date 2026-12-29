@@ -18,6 +18,8 @@
  *   prototype assumptions are labelled as such in the UI.
  */
 
+import type { PromiseState } from "./promise";
+
 export type Lang = "en" | "it" | "de";
 export type Country = "DE" | "IT";
 export type Level = "essential" | "medium" | "comfort" | "luxus";
@@ -178,7 +180,13 @@ export interface AppState {
   quality: Record<string, "exact" | "range" | "unknown">;
   ranges: Record<string, { min: number; max: number }>;
   touched: Record<string, boolean>;
+  /** Draft actions for the promise (not yet declared). Never writes the scan. */
   planSelected: string[];
+  /** What-if simulation selection. Simulation only: never writes the scan. */
+  scenarioSelected: string[];
+  /** Declared promise (goal), or null. Baseline frozen inside. */
+  promise: PromiseState | null;
+  /** Legacy: actions applied to the scan by older versions. Kept for import compat. */
   applied: string[];
   cantDo: Record<string, boolean>;
   /** actionId -> kg CO₂e compensated (separate contributions account) */
@@ -293,6 +301,8 @@ export function defaultState(): AppState {
     ranges: {},
     touched: {},
     planSelected: [],
+    scenarioSelected: [],
+    promise: null,
     applied: [],
     cantDo: {},
     contributions: {},
@@ -613,7 +623,7 @@ export function referenceCalc(country: Country, people: number, level: Level): C
 /* ------------------------------------------------------------------ */
 
 const DE_PLACES: Array<[string, string, string]> = [
-  ["80331", "Munich", "Oberbayern"], ["81735", "Munich", "Oberbayern"],
+  ["80331", "Munich", "Oberbayern"],
   ["10115", "Berlin", "Berlin"], ["20354", "Hamburg", "Hamburg"],
   ["50667", "Cologne", "Nordrhein-Westfalen"], ["60311", "Frankfurt am Main", "Hessen"],
   ["70173", "Stuttgart", "Baden-Württemberg"], ["40213", "Düsseldorf", "Nordrhein-Westfalen"],

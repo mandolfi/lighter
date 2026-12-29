@@ -1,0 +1,94 @@
+/**
+ * Pure data for the comparison chart used in Results, What if… and Promise.
+ * One ledger at a time (€ / CO₂e / kg waste); categories ordered by excess
+ * of the first ("now") series vs the reference series.
+ */
+import type { CategoryId, Triple } from "./model";
+
+export type Register = "eur" | "co2e" | "waste";
+
+export interface ChartSeries {
+  id: string;
+  byCategory: Record<CategoryId, Triple>;
+  total: Triple;
+}
+
+export interface ChartRow {
+  category: CategoryId;
+  /** value per series id, in the selected register */
+  values: Record<string, number>;
+  /** bar width % of the row max, per series id */
+  widths: Record<string, number>;
+  /** first series vs reference, % (null when reference is 0) */
+  deltaVsRefPct: number | null;
+  /** second series vs first, % — scenario/promise effect (null when n/a) */
+  deltaSecondVsFirstPct: number | null;
+  /** second series vs reference, % */
+  deltaSecondVsRefPct: number | null;
+  touched: boolean;
+}
+
+export const CHART_CATEGORIES: CategoryId[] = [
+  "home", "food", "mobility", "travel", "waste", "purchases", "devices",
+];
+
+const pct = (v: number, base: number): number | null =>
+  base > 0 ? ((v - base) / base) * 100 : null;
+
+export function buildChartRows(
+  series: ChartSeries[],
+  register: Register,
+  referenceId = "ref",
+  focusId?: string,
+): ChartRow[] {
+  const first = series[0];
+  const second = focusId
+    ? series.find((x) => x.id === focusId)
+    : series.length > 2 ? series[1] : undefined;
+  const ref = series.find((s) => s.id === referenceId);
+  const rows = CHART_CATEGORIES.map((category) => {
+    const values: Record<string, number> = {};
+    for (const s of series) values[s.id] = Math.max(0, s.byCategory[category]?.[register] ?? 0);
+    const max = Math.max(1, ...Object.values(values));
+    const widths: Record<string, number> = {};
+    for (const s of series) widths[s.id] = (values[s.id] / max) * 100;
+    const firstVal = first ? values[first.id] : 0;
+    const secondVal = second ? values[second.id] : 0;
+    const refVal = ref ? values[ref.id] : 0;
+    return {
+      category,
+      values,
+      widths,
+      deltaVsRefPct: ref ? pct(firstVal, refVal) : null,
+      deltaSecondVsFirstPct: second ? pct(secondVal, firstVal) : null,
+      deltaSecondVsRefPct: second && ref ? pct(secondVal, refVal) : null,
+      touched: second ? Math.abs(secondVal - firstVal) > 0.5 : false,
+    };
+  });
+  // Order by excess of "now" vs reference; categories with no reference
+  // value fall back to absolute size so they never hide at the bottom.
+  return rows.sort((a, b) => {
+    const score = (r: ChartRow) =>
+      r.deltaVsRefPct ?? (first && r.values[first.id] > 0 ? 1000 + r.values[first.id] : -1000);
+    return score(b) - score(a);
+  });
+}
+
+/** 100% composition shares per series, for the stacked composition bars. */
+export function compositionShares(
+  series: ChartSeries[],
+  register: Register,
+): Array<{ seriesId: string; shares: Array<{ category: CategoryId; pct: number }> }> {
+  return series.map((s) => {
+    const total = CHART_CATEGORIES.reduce(
+      (acc, c) => acc + Math.max(0, s.byCategory[c]?.[register] ?? 0), 0,
+    );
+    return {
+      seriesId: s.id,
+      shares: CHART_CATEGORIES.map((category) => ({
+        category,
+        pct: total > 0 ? (Math.max(0, s.byCategory[category]?.[register] ?? 0) / total) * 100 : 0,
+      })).filter((x) => x.pct > 0.05),
+    };
+  });
+}

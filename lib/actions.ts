@@ -398,3 +398,53 @@ export function applyAction(state: AppState, actionId: string): AppState {
 export function totalsAfter(state: AppState): Triple {
   return calculate(state.country, state.inputs, state.devices).total;
 }
+
+/** Effects summed per category; travel alternatives count once. Pure: inputs untouched. */
+export function sumsByCategory(
+  state: AppState, selectedIds: string[],
+): Record<CategoryId, Triple> {
+  const all = buildActions(state);
+  const seenGroups = new Set<string>();
+  const out = {} as Record<CategoryId, Triple>;
+  for (const id of selectedIds) {
+    const a = all.find((x) => x.id === id);
+    if (!a) continue;
+    if (a.altGroup) {
+      if (seenGroups.has(a.altGroup)) continue;
+      seenGroups.add(a.altGroup);
+    }
+    const cur = out[a.category] ?? zeroTriple();
+    out[a.category] = {
+      eur: cur.eur + a.effect.eur,
+      co2e: cur.co2e + a.effect.co2e,
+      waste: cur.waste + a.effect.waste,
+    };
+  }
+  return out;
+}
+
+/** Category triples after simulating selected actions on top of a base calc. Scan untouched. */
+export function simulatedByCategory(
+  state: AppState, base: Record<CategoryId, Triple>, selectedIds: string[],
+): Record<CategoryId, Triple> {
+  const sums = sumsByCategory(state, selectedIds);
+  const out = JSON.parse(JSON.stringify(base)) as Record<CategoryId, Triple>;
+  for (const [cat, eff] of Object.entries(sums) as Array<[CategoryId, Triple]>) {
+    const c = out[cat];
+    if (!c) continue;
+    c.eur = Math.max(0, c.eur + eff.eur);
+    c.co2e = Math.max(0, c.co2e + eff.co2e);
+    c.waste = Math.max(0, c.waste + eff.waste);
+  }
+  return out;
+}
+
+/** Explicit i18n keys for already-done acknowledgements (no string munging). */
+export const ALREADY_DONE_KEYS: Record<string, string> = {
+  hotel3: "alreadyHotel",
+  noHotel: "alreadyNoHotel",
+  alreadyTrain: "alreadyTrain",
+  beef0: "alreadyBeef",
+  car0: "alreadyCar",
+  phone5: "alreadyPhone",
+};
