@@ -31,6 +31,7 @@ import {
   recordCheckin,
 } from "@/lib/promise";
 import { ServiceDef, servicesFor } from "@/lib/services";
+import { SECTION_IDS, SectionId, deriveTouched, sectionTouched, touchedCount } from "@/lib/sections";
 import { LangSwitch } from "./Landing";
 
 type Tab = Step | "sources";
@@ -65,7 +66,7 @@ export function sanitise(parsed: unknown): AppState | null {
           (inputs as unknown as Record<string, number>)[target] = s[k];
         }
       }
-      return { ...base, inputs, lang: (d.L === "de" || d.L === "en" ? d.L : "it") as Lang };
+      return deriveTouched({ ...base, inputs, lang: (d.L === "de" || d.L === "en" ? d.L : "it") as Lang });
     }
     const merged: AppState = {
       ...base, ...d,
@@ -126,7 +127,7 @@ export function sanitise(parsed: unknown): AppState | null {
       // Saved/imported promises from the old 31-Dec rule move to start + 12 months.
       merged.promise = merged.promise ? migratePromise(merged.promise) : null;
     }
-    return migrateDraft(merged);
+    return deriveTouched(migrateDraft(merged));
   } catch { return null; }
 }
 
@@ -169,7 +170,7 @@ function tripleLine(lang: Lang, T: (k: string) => string, mine: Triple, benchmar
   const nmCell = (label: string) => <span><b>{label} — {T("notModelled")}</b></span>;
   return (
     <span className="triple-line">
-      {T("yours")}: {nm("co2e") ? nmCell("CO₂e") : cell(mine.co2e, benchmark.co2e, "kg CO₂e")} · {nm("waste") ? nmCell("kg") : cell(mine.waste, benchmark.waste, "kg")}
+      {T("yours")}: {nm("co2e") ? nmCell("kg CO₂e") : cell(mine.co2e, benchmark.co2e, "kg CO₂e")} · {nm("waste") ? nmCell(T("regWaste")) : cell(mine.waste, benchmark.waste, T("regWaste"))}
       <span className="muted"> {T("perYear")}</span>
     </span>
   );
@@ -208,6 +209,7 @@ function Field({ id, label, unit, step = 1, hint }: { id: keyof Inputs; label: s
           {(["exact", "proposed", "range", "unknown"] as const).map((mode) => (
             <button key={mode} type="button" className={q === mode || (mode === "proposed" && !q) ? "on" : ""}
               onClick={() => patch((s) => {
+                s.touched[id as string] = true;
                 if (mode === "proposed") delete s.quality[id as string];
                 else s.quality[id as string] = mode;
                 return s;
@@ -262,16 +264,6 @@ const SECTION_ICON: Record<string, React.ReactNode> = {
   pets: <><circle cx="6" cy="10" r="1.9"/><circle cx="10.2" cy="6.4" r="2"/><circle cx="14.6" cy="6.4" r="2"/><circle cx="18.4" cy="10.4" r="1.8"/><path d="M12.2 11.5c2.9 0 5.3 2.3 5.3 4.8 0 1.8-1.4 2.9-3.1 2.9-1 0-1.4-.4-2.2-.4s-1.2.4-2.2.4c-1.7 0-3.1-1.1-3.1-2.9 0-2.5 2.4-4.8 5.3-4.8z"/></>,
   work: <><rect x="3.5" y="8" width="17" height="11.5" rx="2"/><path d="M9 8V6a3 3 0 0 1 3-3 3 3 0 0 1 3 3v2"/><path d="M3.5 13h17"/></>,
 };
-const SECTION_FIELDS: Record<string, string[]> = {
-  family: ["people", "postcode"],
-  home: ["electricityKwh", "solarKwh", "heatingKwh", "standbyCount", "washCyclesWeek", "oldBulbs", "indoorTempC", "washTempC"],
-  food: ["beefKgWeek", "porkKgWeek", "poultryKgWeek", "cheeseKgWeek", "milkLWeek", "eggsWeek", "breadKgWeek", "legumesKgWeek", "foodWasteKgWeek"],
-  mobility: ["carsCount", "carKm", "secondCarKm", "rentalCarKm", "transitTripKm", "transitDaysYear", "transitPeople"],
-  travel: ["travelPeople", "tripsNational", "tripsContinental", "tripsIntercontinental", "hotelNights"],
-  waste: ["bagsResidual", "bagsBio", "bagsGlass", "bagsPlastic", "bagsPaper", "bagsMetal"],
-  devices: [], purchases: ["clothesItems", "electronicsItems", "furnitureItems", "otherItems"],
-  pets: ["dogs", "cats"], work: ["workCarKm", "workFlights"],
-};
 function SectionIcon({ id, cat }: { id: string; cat?: CategoryId }) {
   const color = cat ? CAT_COLOR[cat] : "#1b7a43";
   return (
@@ -285,11 +277,10 @@ function SectionIcon({ id, cat }: { id: string; cat?: CategoryId }) {
 function Section({ id, title, cat, children }: { id: string; title: string; cat?: CategoryId; children: React.ReactNode }) {
   const ctx = useContext(Ctx)!;
   const { T, lang, calc, benchmark, refLabel, openSections, setOpenSections, state } = ctx;
-  const touchedHere = (SECTION_FIELDS[id] ?? []).some((f) => state.touched[f])
-    || HABITS.some((h) => h.section === cat && state.habits?.[h.id]);
+  const touchedHere = sectionTouched(state, id as SectionId);
   const color = cat ? CAT_COLOR[cat] : "#1b7a43";
   return (
-  <details className="section-card" open={!!openSections[id]}
+  <details className="section-card" data-section={id} data-touched={touchedHere ? "1" : "0"} open={!!openSections[id]}
     style={{ ["--sec" as string]: color }}
     onToggle={(e) => setOpenSections((o) => ({ ...o, [id]: (e.target as HTMLDetailsElement).open }))}>
     <summary>
@@ -305,7 +296,16 @@ function Section({ id, title, cat, children }: { id: string; title: string; cat?
       </div>
       {cat && <div className="small muted sec-ref">{T("refContext")}: {refLabel}</div>}
     </summary>
-    <div className="sec-body">{children}</div>
+    <div className="sec-body">{children}
+      {!touchedHere && (
+        <div className="row" style={{ marginTop: 10 }}>
+          <button type="button" className="btn small ghost" data-confirm-section={id}
+            onClick={() => ctx.patch((st) => { st.touched[id] = true; return st; })}>
+            {T("confirmAsIs")}
+          </button>
+        </div>
+      )}
+    </div>
   </details>
 );
 }
@@ -1253,8 +1253,8 @@ export default function ImpactApp() {
           </div>
           <p className="muted" style={{ lineHeight: 1.6 }}>{T("scanIntro")}</p>
           {(() => {
-            const ids = Object.keys(SECTION_FIELDS);
-            const done = ids.filter((id) => (SECTION_FIELDS[id] ?? []).some((f) => state.touched[f])).length;
+            const ids = SECTION_IDS;
+            const done = touchedCount(state);
             return (
               <div className="scan-progress" aria-label={`${done}/${ids.length}`}>
                 <div className="scan-progress-track"><div style={{ width: `${(done / ids.length) * 100}%` }} /></div>
@@ -1267,7 +1267,7 @@ export default function ImpactApp() {
             <div className="field">
               <label>{T("country")}</label>
               <div className="stepper">
-                <select value={state.country} onChange={(e) => patch((s) => { s.country = e.target.value as Country; s.inputs.postcode = ""; return s; })}>
+                <select value={state.country} onChange={(e) => patch((s) => { s.country = e.target.value as Country; s.inputs.postcode = ""; s.touched.country = true; return s; })}>
                   <option value="DE">Deutschland</option><option value="IT">Italia</option>
                 </select>
               </div>
@@ -1286,7 +1286,7 @@ export default function ImpactApp() {
               <div className="seg">
                 {(["essential", "medium", "comfort", "luxus"] as Level[]).map((l) => (
                   <button key={l} className={state.level === l ? "on" : ""}
-                    onClick={() => patch((s) => { s.level = l; return s; })}>
+                    onClick={() => patch((s) => { s.level = l; s.touched.level = true; return s; })}>
                     {T("level" + l[0].toUpperCase() + l.slice(1))}
                   </button>
                 ))}
@@ -1433,7 +1433,7 @@ export default function ImpactApp() {
               {DEVICES.map((d) => (
                 <button key={d.id} aria-pressed={!!state.devices[d.id]?.owned}
                   className={state.devices[d.id]?.owned ? "on" : ""}
-                  onClick={() => patch((s) => { s.devices[d.id].owned = !s.devices[d.id].owned; return s; })}>
+                  onClick={() => patch((s) => { s.devices[d.id].owned = !s.devices[d.id].owned; s.touched.devices = true; return s; })}>
                   {T("device_" + d.id)}
                 </button>
               ))}
@@ -1441,7 +1441,7 @@ export default function ImpactApp() {
             {DEVICES.filter((d) => state.devices[d.id]?.owned).map((d) => {
               const s = state.devices[d.id];
               const setDev = (key: "count" | "ageYears" | "replaceYears", v: number) =>
-                patch((st) => { st.devices[d.id][key] = Math.max(0, v); return st; });
+                patch((st) => { st.devices[d.id][key] = Math.max(0, v); st.touched.devices = true; return st; });
               return (
                 <div key={d.id} style={{ borderTop: "1px dashed var(--line)", padding: "10px 0" }}>
                   <b>{T("device_" + d.id)}</b>{" "}
