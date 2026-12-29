@@ -491,6 +491,10 @@ export function beefSavingKgYear(country: Country, kgWeekReduction: number): num
   return kgWeekReduction * 52 * (f.beef - f.legumes);
 }
 
+/** Plastic stream kg/year from the declared bags (bags/week x kg/bag x 52). */
+export function plasticStreamKgYear(i: Inputs): number {
+  return wasteBagKgYear(i.bagsPlastic, i.kgBagPlastic);
+}
 export function wasteBagKgYear(bagsWeek: number, kgPerBag: number): number {
   return bagsWeek * kgPerBag * 52;
 }

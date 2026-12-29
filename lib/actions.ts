@@ -35,7 +35,7 @@ export const HABITS: HabitDef[] = [
 export const ACTION_HABITS: Record<string, string> = {
   thermo: "thermoLow", night: "nightSetback", standby: "standbyOff",
   wash30: "wash30eco", led: "ledEverywhere", tgtg: "foodWasteLow",
-  residualBag: "compostPfand", buyLess: "repairUsed", repair: "repairUsed",
+  residualBag: "compostPfand", plasticBag: "compostPfand", buyLess: "repairUsed", repair: "repairUsed",
 };
 /** Actions whose precondition derives directly from declared scan inputs. */
 export const ACTION_DERIVED = [
@@ -373,6 +373,17 @@ export function buildActions(state: AppState): CoachAction[] {
     });
   }
 
+  if (i.bagsPlastic > 0) {
+    const cut = Math.min(0.5, i.bagsPlastic);
+    push({
+      id: "plasticBag", category: "waste", effort: "medium",
+      effect: neg(0, cut * i.kgBagPlastic * 52),
+      enabler: { name: "Pfand / refill", url: "https://www.verbraucherzentrale.de/" },
+      derivation: { cut, kgBag: i.kgBagPlastic },
+      apply: (s) => { const n = clone(s); n.inputs.bagsPlastic = Math.max(0, n.inputs.bagsPlastic - cut); return n; },
+    });
+  }
+
   /* Purchases: buy 10% fewer new things */
   const totalItems = i.clothesItems + i.electronicsItems + i.furnitureItems + i.otherItems;
   if (totalItems > 0) {
@@ -399,12 +410,20 @@ export function buildActions(state: AppState): CoachAction[] {
   if (phone?.owned && phone.replaceYears < 5) {
     const before = (phoneDef.embodiedKg * phone.count) / phone.replaceYears;
     const after = (phoneDef.embodiedKg * phone.count) / (phone.replaceYears + 1);
+    // E-waste amortised the same way: weight / years kept.
+    const ewaste = (phoneDef.weightKg * phone.count) / phone.replaceYears
+      - (phoneDef.weightKg * phone.count) / (phone.replaceYears + 1);
     push({
       id: "phonePlus", category: "devices", effort: "easy",
-      effect: neg(before - after, 0),
+      effect: neg(before - after, ewaste),
       enabler: { name: "iFixit / Repair Café", url: "https://www.ifixit.com/" },
       derivation: { from: phone.replaceYears, to: phone.replaceYears + 1, count: phone.count },
-      apply: (s) => { const n = clone(s); n.devices["phone"].replaceYears += 1; return n; },
+      apply: (s) => { const n = clone(s); const y = n.devices["phone"].replaceYears;
+        // Fewer replacements = fewer electronics bought: keep the generic
+        // purchases allocation from silently refilling the gap.
+        n.inputs.electronicsItems = Math.max(0, n.inputs.electronicsItems
+          - phone.count * (1 / y - 1 / (y + 1)));
+        n.devices["phone"].replaceYears += 1; return n; },
     });
   }
   const nearReplacement = DEVICES.filter((d) => {
@@ -414,12 +433,17 @@ export function buildActions(state: AppState): CoachAction[] {
   if (nearReplacement) {
     const s = state.devices[nearReplacement.id];
     const saving = nearReplacement.embodiedKg / s.replaceYears - nearReplacement.embodiedKg / (s.replaceYears + 3);
+    const ewaste = (nearReplacement.weightKg / s.replaceYears
+      - nearReplacement.weightKg / (s.replaceYears + 3)) * s.count;
     push({
       id: "repair", category: "devices", effort: "medium",
-      effect: neg(saving * s.count, 0),
+      effect: neg(saving * s.count, ewaste),
       enabler: { name: "Repair Café / iFixit", url: "https://www.repaircafe.org/" },
       derivation: { device: nearReplacement.id, age: s.ageYears },
-      apply: (st) => { const n = clone(st); n.devices[nearReplacement.id].replaceYears += 3; return n; },
+      apply: (st) => { const n = clone(st); const y = n.devices[nearReplacement.id].replaceYears;
+        n.inputs.electronicsItems = Math.max(0, n.inputs.electronicsItems
+          - s.count * (1 / y - 1 / (y + 3)));
+        n.devices[nearReplacement.id].replaceYears += 3; return n; },
     });
   }
 
@@ -493,7 +517,7 @@ const CANONICAL_ORDER = [
   "thermo", "night", "standby", "wash30", "led",
   "beef", "tgtg", "carShift", "carShare",
   "freq", "flightTrain", "hotel3",
-  "residualBag", "buyLess", "phonePlus", "repair",
+  "residualBag", "plasticBag", "buyLess", "phonePlus", "repair",
 ];
 const canonicalRank = (id: string): number => {
   if (id.startsWith("swap-")) return CANONICAL_ORDER.indexOf("flightTrain");

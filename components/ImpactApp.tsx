@@ -8,7 +8,7 @@ import {
   AppState, CAR_FACTOR, CategoryId, Country, DEVICES, FACTORS, GRID_FACTOR,
   GREEN_TARIFF_FACTOR, HEAT_FACTOR, ITEM_KG, Inputs, Lang, Level, TRANSIT_FACTOR,
   Triple, anchorsFor, calculate, defaultState, foodFactors, hotelFactorFor, inferCarsCount,
-  placeForPostcode, presetInputs, referenceCalc, referenceInputs, travelPkm, wasteBagKgYear,
+  placeForPostcode, plasticStreamKgYear, presetInputs, referenceCalc, referenceInputs, travelPkm, wasteBagKgYear,
 } from "@/lib/model";
 import { deviceContributors } from "@/lib/helper";
 import {
@@ -508,7 +508,7 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
       <>
       <div className="effect-chips">
         <span>{Math.abs(a.effect.co2e) > 1 ? `${a.effect.co2e < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e${T("perYear")}` : `CO₂e — ${T("notModelled")}`}</span>
-        <span>{Math.abs(a.effect.waste) > 1 ? `${a.effect.waste < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.waste))} kg${T("perYear")}` : `kg — ${T("notModelled")}`}</span>
+        <span>{Math.abs(a.effect.waste) > 0.05 ? `${a.effect.waste < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.waste), Math.abs(a.effect.waste) < 10 ? 1 : 0)} ${T("regWaste")}${T("perYear")}` : `${T("regWaste")} — ${T("notModelled")}`}</span>
       </div>
       {a.id === "beef" && (
         <p className="small muted">
@@ -535,7 +535,7 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
             : fillT("marginalNote", {
                 marginal: fmt(lang, Math.abs(marginal.co2e)),
                 alone: fmt(lang, Math.abs(a.effect.co2e)),
-              })}
+              })}{Math.abs(marginal.waste) > 0.05 && <> · −{fmt(lang, Math.abs(marginal.waste))} {T("regWaste")}{T("perYear")}</>}
         </p>
       )}
       <b className="small">{T("howTo")}</b>
@@ -632,11 +632,11 @@ function AbsSummary({ now, next, reference, nowLabel, nextLabel }: {
   now: Triple; next: Triple; reference: Triple; nowLabel: string; nextLabel: string;
 }) {
   const { T, lang } = useContext(Ctx)!;
-  const rows: Array<[Register, string]> = [["co2e", "kg CO₂e"], ["waste", "kg"]];
-  const val = (r: Register, v: number) => `${fmt(lang, v)} ${r === "co2e" ? "kg CO₂e" : "kg"}`;
+  const rows: Register[] = ["co2e", "waste"];
+  const val = (r: Register, v: number) => `${fmt(lang, v)} ${r === "co2e" ? "kg CO₂e" : T("regWaste")}`;
   return (
-    <div className="abs-summary">
-      {rows.map(([r]) => {
+    <div className="abs-summary" data-testid="dual-summary">
+      {rows.map((r) => {
         const saving = now[r] - next[r];
         const pct = now[r] > 0 ? Math.round((saving / now[r]) * 100) : 0;
         return (
@@ -802,6 +802,9 @@ function StickyScenarioChart({ series }: { series: UiSeries[] }) {
           <button aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? "▾" : "▸"}</button>
         </div>
       </div>
+      <p className="small" style={{ margin: "2px 0 6px" }} data-testid="sticky-dual">
+        {series.map((x) => `${x.label} ${fmt(lang, x.total.co2e)} kg CO₂e · ${fmt(lang, x.total.waste)} ${T("regWaste")}`).join("  →  ")}{T("perYear")}
+      </p>
       {open && comp.map((c) => {
         const meta = series.find((x) => x.id === c.seriesId)!;
         return (
@@ -916,7 +919,7 @@ export default function ImpactApp() {
   const [commitNote, setCommitNote] = useState<number | null>(null);
   const [compKg, setCompKg] = useState<number | null>(null);
   const [compSource, setCompSource] = useState<string>("residual");
-  const [compPlasticKg, setCompPlasticKg] = useState(50);
+  const [compPlasticKg, setCompPlasticKg] = useState<number | null>(null);
   const [compTrees, setCompTrees] = useState(50);
   const [compFocus, setCompFocus] = useState<{ actionId: string; kgCo2e: number; kgWaste: number } | null>(null);
   const suppressSave = useRef(true);
@@ -1039,6 +1042,8 @@ export default function ImpactApp() {
   const compPresets = compensationPresets(
     calc.total.co2e, Math.max(0, calc.total.co2e + draftSums.co2e), calc.byCategory.travel.co2e);
   const compAmount = compKg ?? compPresets[0].kg;
+  const plasticStreamKg = plasticStreamKgYear(state.inputs);
+  const plasticAmount = compPlasticKg ?? Math.round(plasticStreamKg);
   const promiseEmpty = !promise && draftIds.length === 0 && includedComp.length === 0;
   const scenarioCommitted = draftIds.length > 0 &&
     JSON.stringify([...draftIds].sort()) === JSON.stringify([...scenarioIds].sort()) &&
@@ -1117,7 +1122,7 @@ export default function ImpactApp() {
   };
   const providerCard = (pr: (typeof COMP_PROVIDERS)[number]) => {
     const quantity = pr.register === "co2e" ? compAmount
-      : pr.register === "plastic" ? compPlasticKg : compTrees;
+      : pr.register === "plastic" ? plasticAmount : compTrees;
     const unitPrice = pr.register === "co2e"
       ? (pr.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, pr.eurPerKg * 1000, 2)} €/t`)
       : pr.register === "plastic"
@@ -1677,7 +1682,9 @@ export default function ImpactApp() {
               <div className="comp-focus" role="status" data-testid="scan-changed-banner">
                 <b>{T("scanChangedBanner")
                   .replace("{base}", fmt(lang, pView.baselineTotal.co2e))
-                  .replace("{now}", fmt(lang, calc.total.co2e))}</b>
+                  .replace("{baseWaste}", fmt(lang, pView.baselineTotal.waste))
+                  .replace("{now}", fmt(lang, calc.total.co2e))
+                  .replace("{nowWaste}", fmt(lang, calc.total.waste))}</b>
                 <p className="small" style={{ margin: "6px 0" }}>{T("updateBaselineNote")}</p>
                 <button className="btn small" onClick={() => patch((st) => redeclareBaseline(st, today))}>
                   {T("updateBaseline")} →
@@ -1693,8 +1700,8 @@ export default function ImpactApp() {
                   <li>{T("promiseStep3")}</li>
                 </ol>
                 <p className="small muted">{T("baselineContext")}: {T("seriesNow")}{" "}
-                  <b>{fmt(lang, calc.total.co2e)} kg CO₂e</b> · <b>{fmt(lang, calc.total.waste)} kg</b>{T("perYear")}{" "}
-                  ({T("seriesRef")} {fmt(lang, benchmark.total.co2e)} kg CO₂e · {fmt(lang, benchmark.total.waste)} kg)</p>
+                  <b>{fmt(lang, calc.total.co2e)} kg CO₂e</b> · <b>{fmt(lang, calc.total.waste)} {T("regWaste")}</b>{T("perYear")}{" "}
+                  ({T("seriesRef")} {fmt(lang, benchmark.total.co2e)} kg CO₂e · {fmt(lang, benchmark.total.waste)} {T("regWaste")})</p>
                 <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                   <button className="btn" onClick={() => goTab("whatif")}>{T("nextWhatif")}</button>
                   <button className="btn ghost" onClick={() => {
@@ -1741,7 +1748,7 @@ export default function ImpactApp() {
               <h3 style={{ marginTop: 0 }}>{T("promiseGoal")}{promise ? ` (${promise.deadline})` : ""}</h3>
               <p style={{ fontSize: 18 }}>
                 −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e (−{calc.total.co2e ? Math.round(Math.abs(draftSums.co2e) / calc.total.co2e * 100) : 0}%) ·{" "}
-                −{fmt(lang, Math.abs(draftSums.waste))} kg (−{calc.total.waste ? Math.round(Math.abs(draftSums.waste) / calc.total.waste * 100) : 0}%)
+                −{fmt(lang, Math.abs(draftSums.waste))} {T("regWaste")} (−{calc.total.waste ? Math.round(Math.abs(draftSums.waste) / calc.total.waste * 100) : 0}%)
               </p>
               {promise && promiseTargetNow && pView.scanChanged && (
                 <p className="small muted">{T("declaredTargetNote")
@@ -1759,7 +1766,7 @@ export default function ImpactApp() {
                         <b>{actionTitle(a.id)}</b>{" "}
                         <span className="muted small">
                           {eff.co2e < -1 ? `−${fmt(lang, Math.abs(eff.co2e))} kg CO₂e ` : ""}
-                          {eff.waste < -1 ? `−${fmt(lang, Math.abs(eff.waste))} kg` : ""}
+                          {eff.waste < -0.05 ? `−${fmt(lang, Math.abs(eff.waste), Math.abs(eff.waste) < 10 ? 1 : 0)} ${T("regWaste")}` : ""}
                         </span>
                       </li>
                     );
@@ -1795,10 +1802,10 @@ export default function ImpactApp() {
               )}
               <p className="small muted">{T("separateAccount")}</p>
               <table className="src"><tbody>
-                <tr><td>{T("gross")}</td><td>{fmt(lang, calc.total.co2e)} kg CO₂e{T("unitPerYear")}</td></tr>
-                <tr><td>{T("reductions")}</td><td>−{fmt(lang, Math.abs(draftSums.co2e))} kg{T("unitPerYear")}</td></tr>
-                <tr><td>{T("contributions")}</td><td>{fmt(lang, contributionsKg)} kg{T("unitPerYear")}</td></tr>
-                <tr><td>{T("residue")}</td><td>{fmt(lang, Math.max(0, pView.total.co2e - contributionsKg))} kg{T("unitPerYear")}</td></tr>
+                <tr><td>{T("gross")}</td><td>{fmt(lang, calc.total.co2e)} kg CO₂e · {fmt(lang, calc.total.waste)} {T("regWaste")}{T("unitPerYear")}</td></tr>
+                <tr><td>{T("reductions")}</td><td>−{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e · −{fmt(lang, Math.abs(draftSums.waste))} {T("regWaste")}{T("unitPerYear")}</td></tr>
+                <tr><td>{T("contributions")}</td><td>{fmt(lang, contributionsKg)} kg CO₂e · {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic")}{T("unitPerYear")}</td></tr>
+                <tr><td>{T("residue")}</td><td>{fmt(lang, Math.max(0, pView.total.co2e - contributionsKg))} kg CO₂e · {fmt(lang, pView.total.waste)} {T("regWaste")}{T("unitPerYear")}</td></tr>
               </tbody></table>
               <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
                 <button className="btn small ghost" onClick={() => goTab("whatif")}>{T("editInWhatif")}</button>
@@ -1848,7 +1855,7 @@ export default function ImpactApp() {
             {!scenarioCommitted && draftIds.length > 0 && (
               <p className="small muted">{T("draftDiffers")}: {T("youSave")}{" "}
                 {fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e ·{" "}
-                {fmt(lang, Math.abs(draftSums.waste))} kg{T("perYear")}</p>
+                {fmt(lang, Math.abs(draftSums.waste))} {T("regWaste")}{T("perYear")}</p>
             )}
             {summary.compensate > 0 && <p className="small muted">🤝 {T("compSeparateNote")}</p>}
             <ComparisonChart
@@ -1901,7 +1908,7 @@ export default function ImpactApp() {
               <>
                 <span className="totals">
                   {scenarioIds.length} {T(scenarioIds.length === 1 ? "moveWord" : "movesWord")} · {scenarioSums.co2e <= 0 ? "−" : "+"}{fmt(lang, Math.abs(scenarioSums.co2e))} kg CO₂e{T("perYear")} ·{" "}
-                  {scenarioSums.waste <= 0 ? "−" : "+"}{fmt(lang, Math.abs(scenarioSums.waste))} kg{T("perYear")}
+                  {scenarioSums.waste <= 0 ? "−" : "+"}{fmt(lang, Math.abs(scenarioSums.waste))} {T("regWaste")}{T("perYear")}
                   {scenarioCommitted ? ` · ${T("inPromiseAlready")}` : ""}
                 </span>
                 {scenarioCommitted ? (
@@ -1932,6 +1939,11 @@ export default function ImpactApp() {
           {commitNote != null && (
             <p className="commit-banner">{T("commitDone").replace("{n}", String(commitNote))}</p>
           )}
+          <AbsSummary now={calc.total}
+            next={draftIds.length > 0 ? pView.total : scenarioTotal}
+            reference={benchmark.total}
+            nowLabel={T("seriesNow")}
+            nextLabel={draftIds.length > 0 ? T("seriesPromise") : T("seriesScenario")} />
           <h2 className="serif">{T("leversTitle")}</h2>
           <p className="levers-count">{T("leversCount").replace("{n}", String(leverCardCount))}</p>
           <p className="muted">{T("leversSub")} {T("leversCountSub")}</p>
@@ -1948,6 +1960,26 @@ export default function ImpactApp() {
                 </div>
               );
             })}
+          </section>
+
+          <section className="lever-group" aria-label={T("wasteEnablingTitle")}>
+            <h3>♻️ {T("wasteEnablingTitle")}</h3>
+            <p className="small muted">{T("seriesNow")} <b>{fmt(lang, calc.total.waste)} {T("regWaste")}{T("perYear")}</b>
+              {" → "}{draftIds.length > 0 ? T("seriesPromise") : T("seriesScenario")}{" "}
+              <b>{fmt(lang, (draftIds.length > 0 ? pView.total : scenarioTotal).waste)} {T("regWaste")}{T("perYear")}</b></p>
+            <div className="grid2">
+              {allServices.filter((sv) => ["tgtg", "foodsharing", "vinted", "repaircafe"].includes(sv.id)).map((sv) => (
+                <div className="svc-card" key={`waste-${sv.id}`}>
+                  <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
+                  <p>{T(`svc_${sv.id}_desc`)}</p>
+                  <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
+                  <div className="svc-meta">
+                    <span className="chip role-reduce">{T("kindReduce")}</span>
+                    <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T("regWaste")}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
 
           <section className="lever-group" id="levers-compensa" aria-label={T("leversComp")}>
@@ -2054,14 +2086,24 @@ export default function ImpactApp() {
                 {COMP_PROVIDERS.filter((pr) => pr.register === "co2e").map(providerCard)}
               </div>
 
+              <h4 className="lever-cat" data-testid="waste-register">{T("wasteRegisterTitle")}</h4>
+              <AbsSummary now={calc.total}
+                next={draftIds.length > 0 ? pView.total : scenarioTotal}
+                reference={benchmark.total}
+                nowLabel={T("seriesNow")}
+                nextLabel={draftIds.length > 0 ? T("seriesPromise") : T("seriesScenario")} />
+              <p className="small">{T("wasteRegisterSub")
+                .replace("{bags}", fmt(lang, i.bagsPlastic, i.bagsPlastic % 1 ? 2 : 0))
+                .replace("{kg}", fmt(lang, i.kgBagPlastic, i.kgBagPlastic % 1 ? 1 : 0))
+                .replace("{plastic}", fmt(lang, plasticStreamKg))}</p>
               <h4 className="lever-cat">{T("compRegisterPlastic")}</h4>
               <div className="field">
                 <label>{T("compPlasticLabel")}</label>
                 <div className="stepper">
-                  <button aria-label="-" onClick={() => setCompPlasticKg(Math.max(0, compPlasticKg - 10))}>−</button>
-                  <input type="number" min={0} value={compPlasticKg} aria-label={T("compPlasticLabel")}
+                  <button aria-label="-" onClick={() => setCompPlasticKg(Math.max(0, plasticAmount - 10))}>−</button>
+                  <input type="number" min={0} value={plasticAmount} aria-label={T("compPlasticLabel")}
                     onChange={(e) => setCompPlasticKg(Math.max(0, Number(e.target.value) || 0))} />
-                  <button aria-label="+" onClick={() => setCompPlasticKg(compPlasticKg + 10)}>+</button>
+                  <button aria-label="+" onClick={() => setCompPlasticKg(plasticAmount + 10)}>+</button>
                 </div>
               </div>
               <div className="grid2">
@@ -2140,6 +2182,8 @@ export default function ImpactApp() {
           <div className="card">
             <h2 className="serif" style={{ marginTop: 0 }}>{T("checkpointsTitle")}</h2>
             <p className="muted">{T("checkpointsSub")}</p>
+            <AbsSummary now={calc.total} next={pView.total} reference={benchmark.total}
+              nowLabel={T("seriesNow")} nextLabel={T("seriesPromise")} />
             {(promise?.compensations?.length ?? 0) > 0 && (
               <p className="small"><b>{T("compCheckpointNote")}</b>{" "}
                 {(promise!.compensations ?? []).map((c) =>
@@ -2206,16 +2250,18 @@ export default function ImpactApp() {
                   <p className="small" role="status" data-testid="verdict-scan-changed">
                     {T("verdictScanChanged")
                       .replace("{base}", fmt(lang, promiseVerdictNow.baselineTotal.co2e))
-                      .replace("{now}", fmt(lang, promiseVerdictNow.currentTotal.co2e))}
+                      .replace("{baseWaste}", fmt(lang, promiseVerdictNow.baselineTotal.waste))
+                      .replace("{now}", fmt(lang, promiseVerdictNow.currentTotal.co2e))
+                      .replace("{nowWaste}", fmt(lang, promiseVerdictNow.currentTotal.waste))}
                   </p>
                 )}
                 <table className="src"><tbody>
                   <tr><td>{T("promisedReduction")}</td>
-                    <td>−{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} kg</td></tr>
+                    <td>−{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} {T("regWaste")}</td></tr>
                   <tr><td>{T("actualReduction")}</td>
-                    <td>−{fmt(lang, promiseVerdictNow.actual.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.actual.waste)} kg</td></tr>
+                    <td>−{fmt(lang, promiseVerdictNow.actual.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.actual.waste)} {T("regWaste")}</td></tr>
                   <tr><td>{T("keptPct")}</td>
-                    <td>{Math.round(promiseVerdictNow.keptPct.co2e)}% CO₂e · {Math.round(promiseVerdictNow.keptPct.waste)}% kg</td></tr>
+                    <td>{Math.round(promiseVerdictNow.keptPct.co2e)}% CO₂e · {Math.round(promiseVerdictNow.keptPct.waste)}% {T("regWaste")}</td></tr>
                 </tbody></table>
                 <ul>
                   {promiseVerdictNow.actions.map((a) => (
