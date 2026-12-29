@@ -104,6 +104,7 @@ details.section-card>summary::-webkit-details-marker{display:none}
 .stepper{display:flex;align-items:center;gap:6px}
 .stepper button{width:40px;height:40px;border-radius:12px;border:1px solid var(--line);background:var(--paper2);
   font-size:18px;font-weight:800;cursor:pointer;color:var(--ink)}
+.stepper button:disabled{opacity:.35}
 .stepper input{width:92px;height:40px;border:1px solid var(--line);border-radius:12px;padding:0 10px;font-size:16px;text-align:right;background:var(--card);color:var(--ink)}
 .stepper select{height:40px;border:1px solid var(--line);border-radius:12px;padding:0 10px;font-size:15px;background:var(--card);color:var(--ink)}
 .dots{border:0;background:transparent;cursor:pointer;font-size:18px;color:var(--muted);width:36px;height:40px}

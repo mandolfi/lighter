@@ -33,14 +33,18 @@ describe("scenario stacking (sequential marginals)", () => {
     expect(total.co2e).toBeLessThan(planSums(s, ["flightTrain"]).co2e - 100);
   });
 
-  it("frequency after flight→train saves the train trip, declared smaller than standalone", () => {
-    const s = marcoLike();
+  it("canonical order: frequency first on the pool, conversion on the rest (toggle order irrelevant)", () => {
+    const s = marcoLike(); // 1 continental flight 2,400 km x4
     const alone = buildActions(s).find((a) => a.id === "freq")!;
-    const marginal = marginalEffects(s, ["flightTrain", "freq"]).get("freq")!;
-    expect(marginal.co2e).toBeLessThan(0);
-    expect(Math.abs(marginal.co2e)).toBeLessThan(Math.abs(alone.effect.co2e));
-    // 0.5 trip x 4 people x 2,400 km x train factor
-    expect(marginal.co2e).toBeCloseTo(-0.5 * 4 * 2400 * 0.03546, 0);
+    const m = marginalEffects(s, ["flightTrain", "freq"]);
+    // freq first: halve the flight trip = standalone −0.5 × 4 × 2,400 × 0.255
+    expect(m.get("freq")!.co2e).toBeCloseTo(alone.effect.co2e, 5);
+    expect(m.get("freq")!.co2e).toBeCloseTo(-0.5 * 4 * 2400 * 0.255, 0);
+    // conversion then applies to the remaining 0.5 trip, declared smaller
+    const trainAlone = buildActions(s).find((a) => a.id === "flightTrain")!;
+    expect(m.get("flightTrain")!.co2e).toBeCloseTo(trainAlone.effect.co2e / 2, 5);
+    expect(planSums(s, ["freq", "flightTrain"]).co2e)
+      .toBeCloseTo(planSums(s, ["flightTrain", "freq"]).co2e, 9);
   });
 
   it("destination swap after flight→train still saves; swaps replace each other", () => {

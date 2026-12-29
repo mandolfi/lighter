@@ -9,10 +9,11 @@
  */
 import type { AppState, FreeCompensation } from "./model";
 import {
-  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg, compensationCostUsd, marginalEffects,
+  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg, compensationCostUsd,
+  isTrainVariantId, marginalEffects,
 } from "./actions";
 import {
-  PromiseCompensation, checkinDates, modifyPromise,
+  PromiseActionSnapshot, PromiseCompensation, checkinDates, modifyPromise, updatePromiseAction,
 } from "./promise";
 
 export type Step = "scan" | "report" | "whatif" | "levers" | "promise" | "checkpoints";
@@ -43,6 +44,26 @@ const providerRegister = (register: CompRegister) => (register === "waste" ? "pl
 const defaultProvider = (register: CompRegister) =>
   COMP_PROVIDERS.find((p) => p.register === providerRegister(register) && p.eurPerKg != null)
   ?? COMP_PROVIDERS.find((p) => p.register === providerRegister(register))!;
+
+/** Promise snapshot for an action, recording the train stepper N when relevant. */
+export function snapshotFor(action: CoachAction, effect: { co2e: number; waste: number }): PromiseActionSnapshot {
+  const snap: PromiseActionSnapshot = { id: action.id, category: action.category, effect: { ...effect } };
+  if (isTrainVariantId(action.id) && typeof action.derivation.trips === "number") {
+    snap.trips = action.derivation.trips;
+  }
+  return snap;
+}
+
+/** Shared train stepper: N trips converted by BOTH variants (null = all).
+ *  Clamped to 1..source trips here and again when the scan changes. */
+export function setTrainTrips(state: AppState, n: number | null): AppState {
+  const s = clone(state);
+  if (n == null || !Number.isFinite(n)) { s.trainTrips = null; return s; }
+  const train = buildActions(s).find((a) => isTrainVariantId(a.id));
+  const max = typeof train?.derivation.maxTrips === "number" ? train.derivation.maxTrips : null;
+  s.trainTrips = Math.max(1, Math.min(Math.floor(n), max ?? Math.floor(n)));
+  return s;
+}
 
 /** Residual lines for every action marked "Compensate it", exact kg per register. */
 export function compensationLines(state: AppState): CompensationLine[] {
@@ -183,10 +204,8 @@ export function chooseDoIt(state: AppState, action: CoachAction, today: string):
   if (s.promise) {
     s.promise = chosen
       ? modifyPromise(s.promise, today, undefined, action.id)
-      : modifyPromise(s.promise, today, {
-          id: action.id, category: action.category,
-          effect: marginalEffects(s, [...s.promise.actions.map((x) => x.id), action.id]).get(action.id) ?? action.effect,
-        });
+      : modifyPromise(s.promise, today, snapshotFor(action,
+          marginalEffects(s, [...s.promise.actions.map((x) => x.id), action.id]).get(action.id) ?? action.effect));
   } else {
     s.planSelected = chosen
       ? s.planSelected.filter((x) => x !== action.id)
@@ -270,10 +289,17 @@ export function commitScenario(state: AppState, today: string): AppState {
     }
     const marginals = marginalEffects(s, tried);
     for (const id of tried) {
+      const a = buildActions(s).find((x) => x.id === id)!;
+      const snap = snapshotFor(a, marginals.get(id) ?? a.effect);
       if (!current.includes(id)) {
-        const a = buildActions(s).find((x) => x.id === id)!;
-        s.promise = modifyPromise(s.promise, today,
-          { id: a.id, category: a.category, effect: marginals.get(id) ?? a.effect });
+        s.promise = modifyPromise(s.promise, today, snap);
+      } else {
+        const existing = s.promise.actions.find((x) => x.id === id)!;
+        if (existing.trips !== snap.trips
+          || Math.abs(existing.effect.co2e - snap.effect.co2e) > 0.5
+          || Math.abs(existing.effect.waste - snap.effect.waste) > 0.5) {
+          s.promise = updatePromiseAction(s.promise, today, snap);
+        }
       }
     }
   } else {
@@ -327,6 +353,13 @@ export function pruneInvalidDraft(state: AppState): AppState {
   }
   s.freeCompensations = (s.freeCompensations ?? []).filter(
     (f) => f.quantity > 0 && COMP_PROVIDERS.some((p) => p.id === f.providerId));
+  // Train stepper N: invalid -> all trips; scan shrank the leg -> clamp.
+  if (s.trainTrips != null && (!Number.isFinite(s.trainTrips) || s.trainTrips < 1)) s.trainTrips = null;
+  if (s.trainTrips != null) {
+    const train = buildActions(s).find((a) => isTrainVariantId(a.id));
+    const max = typeof train?.derivation.maxTrips === "number" ? train.derivation.maxTrips : null;
+    if (max != null) s.trainTrips = Math.max(1, Math.min(Math.floor(s.trainTrips), Math.floor(max) || 1));
+  }
   return s;
 }
 

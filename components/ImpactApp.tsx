@@ -19,7 +19,8 @@ import {
   STEPS, Step, addFreeCompensation, chooseCompensate, commitScenario, compensationLines,
   compensationPresets, compensationTotals, draftSummary, freeCompensationLines,
   includedCompensationLines, migrateDraft, nextCheckpoint, pruneInvalidDraft,
-  removeFreeCompensation, scenarioActionIds, setCompensationChoice, toPromiseCompensations, toggleTry,
+  removeFreeCompensation, scenarioActionIds, setCompensationChoice, setTrainTrips, snapshotFor,
+  toPromiseCompensations, toggleTry,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
@@ -105,6 +106,17 @@ export function sanitise(parsed: unknown): AppState | null {
     if (!merged.contributions || typeof merged.contributions !== "object") merged.contributions = {};
     if (!merged.habits || typeof merged.habits !== "object") merged.habits = {};
     if (!Array.isArray(merged.freeCompensations)) merged.freeCompensations = [];
+    // Train stepper N: absent/invalid in old saves = all trips (null).
+    if (merged.trainTrips != null
+      && (typeof merged.trainTrips !== "number" || !Number.isFinite(merged.trainTrips) || merged.trainTrips < 1)) {
+      merged.trainTrips = null;
+    }
+    // Scenario-only legs never come from a scan; keep only well-formed ones.
+    merged.inputs.extraLegs = Array.isArray(merged.inputs.extraLegs)
+      ? merged.inputs.extraLegs.filter((l) => l && Number.isFinite(l.trips) && Number.isFinite(l.km)
+        && ["flight", "train", "car", "bus"].includes(l.mode))
+      : [];
+    if (!Number.isFinite(merged.inputs.extraTransitPkm)) merged.inputs.extraTransitPkm = 0;
     const pr = merged.promise as { actions?: unknown; baselineTotal?: unknown; createdAt?: unknown; deadline?: unknown } | null;
     if (!pr || !Array.isArray(pr.actions) || !pr.baselineTotal
       || typeof pr.createdAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pr.createdAt)
@@ -503,6 +515,16 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
           {" "}({state.country === "DE" ? "ifeu DE, range 11–30+" : "ADEME proxy"})
         </p>
       )}
+      {(a.id === "flightTrain" || a.id.startsWith("swap-")) && (
+        <p className="small muted">{fillT(a.id === "flightTrain" ? "trainDerivSame" : "trainDerivNearer", {
+          trips: fmt(lang, Number(a.derivation.trips ?? 0)),
+          people: fmt(lang, Number(a.derivation.people ?? 0)),
+          srcKm: fmt(lang, Number(a.derivation.srcKm ?? 0)),
+          km: fmt(lang, Number(a.derivation.km ?? 0)),
+          perTrip: fmt(lang, Number(a.derivation.perTrip ?? 0)),
+          total: fmt(lang, Math.abs(a.effect.co2e)),
+        })}</p>
+      )}
       {a.id.startsWith("swap-") && <p className="small muted">{T("swapNote")} ({String(a.derivation.km)} km)</p>}
       {a.id === "tgtg" && <p className="small muted">{T("tgtgNote")}</p>}
       {marginalDiffers && marginal && (
@@ -552,14 +574,37 @@ const isTrainVariant = (a: CoachAction) => a.id === "flightTrain" || a.id.starts
 /** One "Travel by train" card: same-destination and nearer-destination are
  *  variants of the same move, exclusive choice, never two lookalike cards. */
 function TrainCard({ actions, variant }: { actions: CoachAction[]; variant: "report" | "whatif" }) {
-  const { T } = useContext(Ctx)!;
+  const { T, lang, patch } = useContext(Ctx)!;
   const same = actions.filter((a) => a.id === "flightTrain");
   const nearer = actions.filter((a) => a.id.startsWith("swap-"));
   if (!same.length && !nearer.length) return null;
+  const head = (same[0] ?? nearer[0]).derivation;
+  const maxTrips = Math.floor(Number(head.maxTrips ?? 1));
+  const trips = Math.round(Number(head.trips ?? maxTrips));
   return (
     <div className="action train-card">
       <h4>🚆 {T("trainCardTitle")}</h4>
       <p className="small muted">{T("trainPickOne")}</p>
+      {variant === "whatif" && maxTrips > 1 && (
+        <div className="field">
+          <label>{T("trainTripsQ")}</label>
+          <div className="stepper">
+            <button type="button" aria-label="−" aria-disabled={trips <= 1}
+              style={trips <= 1 ? { opacity: 0.35 } : undefined}
+              onClick={() => { if (trips > 1) patch((st) => setTrainTrips(st, trips - 1)); }}>−</button>
+            <input type="number" inputMode="numeric" aria-label={T("trainTripsQ")} value={trips}
+              onChange={(e) => {
+                const v = parseInt(e.target.value, 10);
+                if (Number.isFinite(v)) patch((st) => setTrainTrips(st, v));
+              }} />
+            <button type="button" aria-label="+" aria-disabled={trips >= maxTrips}
+              style={trips >= maxTrips ? { opacity: 0.35 } : undefined}
+              onClick={() => { if (trips < maxTrips) patch((st) => setTrainTrips(st, trips + 1)); }}>+</button>
+          </div>
+          <div className="hint">{T("trainTripsOf").replace("{max}", fmt(lang, maxTrips))}</div>
+        </div>
+      )}
+      <p className="small muted">{T("trainOrderNote")}</p>
       {same.map((a) => <ActionCard key={a.id} a={a} variant={variant} titleOverride={T("trainSame")} />)}
       {nearer.map((a) => <ActionCard key={a.id} a={a} variant={variant} titleOverride={`${T("trainNearer")} — ${T(`swap_${a.id.slice(5)}`)}`} />)}
     </div>
@@ -896,7 +941,7 @@ export default function ImpactApp() {
     patch((s) => {
       s.promise = createPromise(
         today,
-        acts.map((a) => ({ id: a.id, category: a.category, effect: marginals.get(a.id) ?? a.effect })),
+        acts.map((a) => snapshotFor(a, marginals.get(a.id) ?? a.effect)),
         calc.total, calc.byCategory,
         toPromiseCompensations(includedCompensationLines(s)),
       );
@@ -915,7 +960,9 @@ export default function ImpactApp() {
   const compAmount = compKg ?? compPresets[0].kg;
   const promiseEmpty = !promise && draftIds.length === 0 && includedComp.length === 0;
   const scenarioCommitted = draftIds.length > 0 &&
-    JSON.stringify([...draftIds].sort()) === JSON.stringify([...scenarioIds].sort());
+    JSON.stringify([...draftIds].sort()) === JSON.stringify([...scenarioIds].sort()) &&
+    Math.abs(draftSums.co2e - scenarioSums.co2e) < 0.5 &&
+    Math.abs(draftSums.waste - scenarioSums.waste) < 0.5;
   const doCommit = () => {
     setCommitNote(scenarioIds.length);
     patch((st) => commitScenario(st, today));
@@ -1581,7 +1628,8 @@ export default function ImpactApp() {
                     h.kind === "created" ? "histCreated" :
                     h.kind === "added" ? "histAdded" :
                     h.kind === "removed" ? "histRemoved" :
-                    h.kind === "compensation" ? "histCompensation" : "histCheckin")}: {h.detail}</li>
+                    h.kind === "compensation" ? "histCompensation" :
+                    h.kind === "modified" ? "histModified" : "histCheckin")}: {h.detail}</li>
                 ))}
               </ul>
             </div>
@@ -1601,7 +1649,7 @@ export default function ImpactApp() {
               <p className="small"><b>{T("triedActions")}:</b>{" "}
                 {allActions.filter((a) => scenarioIds.includes(a.id)).map((a) => actionTitle(a.id)).join(" · ")}</p>
             )}
-            {JSON.stringify([...draftIds].sort()) !== JSON.stringify([...scenarioIds].sort()) && draftIds.length > 0 && (
+            {!scenarioCommitted && draftIds.length > 0 && (
               <p className="small muted">{T("draftDiffers")}: {T("youSave")}{" "}
                 {fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e ·{" "}
                 {fmt(lang, Math.abs(draftSums.waste))} kg{T("perYear")}</p>

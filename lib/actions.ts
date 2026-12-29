@@ -71,16 +71,50 @@ export function swapOptions(state: AppState): SwapOption[] {
 
 /** Source trip for a destination swap: the flight leg with most CO₂e. */
 export interface TripLeg {
-  kind: "national" | "continental" | "intercontinental";
+  kind: "national" | "continental" | "intercontinental" | "extra";
   trips: number; km: number; mode: Inputs["modeNational"];
+  /** Index into inputs.extraLegs when kind === "extra". */
+  index?: number;
 }
 export function tripLegs(i: Inputs): TripLeg[] {
   return [
     { kind: "national" as const, trips: i.tripsNational, km: i.kmNational, mode: i.modeNational },
     { kind: "continental" as const, trips: i.tripsContinental, km: i.kmContinental, mode: i.modeContinental },
     { kind: "intercontinental" as const, trips: i.tripsIntercontinental, km: i.kmIntercontinental, mode: i.modeIntercontinental },
+    ...(i.extraLegs ?? []).map((l, index) => ({
+      kind: "extra" as const, trips: l.trips, km: l.km, mode: l.mode, index,
+    })),
   ].filter((l) => l.trips > 0 && i.travelPeople > 0);
 }
+
+/** Remove `amount` trips from a leg inside a cloned state (never below 0). */
+function decrementLeg(n: AppState, leg: TripLeg, amount: number): void {
+  const take = Math.min(amount, leg.trips);
+  if (leg.kind === "national") n.inputs.tripsNational = Math.max(0, n.inputs.tripsNational - take);
+  else if (leg.kind === "continental") n.inputs.tripsContinental = Math.max(0, n.inputs.tripsContinental - take);
+  else if (leg.kind === "intercontinental") n.inputs.tripsIntercontinental = Math.max(0, n.inputs.tripsIntercontinental - take);
+  else if (leg.index != null && n.inputs.extraLegs?.[leg.index]) {
+    n.inputs.extraLegs[leg.index].trips = Math.max(0, n.inputs.extraLegs[leg.index].trips - take);
+  }
+}
+/** Add a simulated train leg (converted trips), merging identical legs. */
+function addTrainLeg(n: AppState, trips: number, km: number): void {
+  if (!Array.isArray(n.inputs.extraLegs)) n.inputs.extraLegs = [];
+  const found = n.inputs.extraLegs.find((l) => l.mode === "train" && l.km === km);
+  if (found) found.trips += trips;
+  else n.inputs.extraLegs.push({ trips, km, mode: "train" });
+}
+/**
+ * Shared perimeter of the two train variants: N trips of the source leg,
+ * default all of them, stepper-clamped to 1..trips. After the frequency
+ * move shrinks the pool, N clamps to the trips that remain — identically
+ * for same-destination and nearer-destination.
+ */
+export function effectiveTrainTrips(state: AppState, src: TripLeg): number {
+  const wanted = state.trainTrips == null ? src.trips : state.trainTrips;
+  return Math.max(0, Math.min(wanted, src.trips));
+}
+export const isTrainVariantId = (id: string) => id === "flightTrain" || id.startsWith("swap-");
 /** Largest flight leg (for flight→train and destination swap from a flight). */
 export function swapSource(i: Inputs): TripLeg | null {
   const legs = tripLegs(i).filter((l) => l.mode === "flight");
@@ -118,7 +152,7 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(savedKwh * heatFactor, 0),
       enabler: { name: "Verbraucherzentrale Energieberatung", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { kwh: Math.round(savedKwh) },
-      apply: (s) => { const n = clone(s); n.inputs.heatingKwh = Math.round(n.inputs.heatingKwh * 0.94); n.inputs.indoorTempC = Math.max(20, (n.inputs.indoorTempC ?? 21) - 1); return n; },
+      apply: (s) => { const n = clone(s); n.inputs.heatingKwh = n.inputs.heatingKwh * 0.94; n.inputs.indoorTempC = Math.max(20, (n.inputs.indoorTempC ?? 21) - 1); return n; },
     });
   }
   if (i.heatingKwh > 0) {
@@ -128,7 +162,7 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(nightKwh * heatFactor, 0),
       enabler: { name: "co2online HeizCheck", url: "https://www.co2online.de/" },
       derivation: { kwh: Math.round(nightKwh) },
-      apply: (s) => { const n = clone(s); n.inputs.heatingKwh = Math.round(n.inputs.heatingKwh * 0.95); return n; },
+      apply: (s) => { const n = clone(s); n.inputs.heatingKwh = n.inputs.heatingKwh * 0.95; return n; },
     });
   }
   const netElec = Math.max(0, i.electricityKwh - i.solarKwh);
@@ -140,7 +174,7 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(kwh * gridFactor, 0),
       enabler: { name: "Verbraucherzentrale — Standby", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { watts: Math.round(sbWatts), count: i.standbyCount, kwh: Math.round(kwh) },
-      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.standbyCount = Math.min(n.inputs.standbyCount, 2); return n; },
+      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - kwh); n.inputs.standbyCount = Math.min(n.inputs.standbyCount, 2); return n; },
     });
   }
   if (netElec > 0 && i.washCyclesWeek > 0 && (i.washTempC ?? 60) > 30) {
@@ -151,7 +185,7 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(kwh * gridFactor, 0),
       enabler: { name: "UBA — Waschen", url: "https://www.umweltbundesamt.de/" },
       derivation: { cycles: i.washCyclesWeek, fromTemp: i.washTempC ?? 60, kwh: Math.round(kwh) },
-      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.washTempC = 30; return n; },
+      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - kwh); n.inputs.washTempC = 30; return n; },
     });
   }
   if (netElec > 0 && i.oldBulbs > 0) {
@@ -161,7 +195,7 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(kwh * gridFactor, 0),
       enabler: { name: "Verbraucherzentrale — LED", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { bulbs: i.oldBulbs, kwh: Math.round(kwh) },
-      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.oldBulbs = 0; return n; },
+      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - kwh); n.inputs.oldBulbs = 0; return n; },
     });
   }
 
@@ -185,7 +219,7 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(bags * 52 * 2.7, 0),
       enabler: { name: "Too Good To Go", url: "https://www.toogoodtogo.com/" },
       derivation: { bags, kgFood: bags * 52 },
-      apply: (s) => { const n = clone(s); n.inputs.tgtgBagsWeek = bags; return n; },
+      apply: (s) => { const n = clone(s); n.inputs.tgtgBagsWeek = Math.max(n.inputs.tgtgBagsWeek ?? 0, bags); return n; },
     });
   }
 
@@ -200,7 +234,17 @@ export function buildActions(state: AppState): CoachAction[] {
       effect: neg(shift * (carFactor - TRAIN_PKM), 0),
       enabler: { name: state.country === "DE" ? "Deutschlandticket / DB" : "Trenitalia", url: state.country === "DE" ? "https://www.bahn.de/" : "https://www.trenitalia.com/" },
       derivation: { km: shift },
-      apply: (s) => { const n = clone(s); n.inputs.carKm = Math.max(0, n.inputs.carKm - shift); return n; },
+      apply: (s) => {
+        const n = clone(s);
+        let left = shift;
+        const fromMain = Math.min(left, n.inputs.carKm);
+        n.inputs.carKm -= fromMain; left -= fromMain;
+        if (left > 0 && (n.inputs.carsCount ?? 1) >= 2) {
+          n.inputs.secondCarKm = Math.max(0, (n.inputs.secondCarKm ?? 0) - left);
+        }
+        n.inputs.extraTransitPkm = (n.inputs.extraTransitPkm ?? 0) + shift;
+        return n;
+      },
     });
   }
 
@@ -233,67 +277,74 @@ export function buildActions(state: AppState): CoachAction[] {
     });
   }
 
-  /* Travel — swap / frequency / flight→train interact on the same trip:
-     the scenario engine applies them sequentially and declares marginals. */
-  const src = largestTrip(i);
+  /* Travel — both train variants share ONE perimeter: N trips of the same
+     source leg (default all, shared stepper in the card). Frequency and
+     conversion act on the same pool in a fixed canonical order (frequency
+     first, then conversion of the trips that remain — see marginalEffects),
+     identically for both variants. */
   const flightSrc = swapSource(i);
+  const src = flightSrc ?? largestTrip(i);
   if (src) {
+    const people = i.travelPeople;
+    const nTrips = effectiveTrainTrips(state, src);
+    // Nearer destination by train: N trips move to a nearer train leg.
     for (const opt of swapOptions(state)) {
       const km = state.swapChoice === opt.id && state.swapKm != null ? state.swapKm : opt.km;
       if (km >= src.km * 0.95) continue;
-      const people = i.travelPeople;
-      const co2Saving = src.mode === "car"
+      const perTrip = src.mode === "car"
         ? src.km * 0.19 - people * km * TRAIN_PKM
         : people * (src.km * legFactor(src.mode) - km * TRAIN_PKM);
+      if (perTrip <= 0) continue;
       push({
         id: `swap-${opt.id}`, category: "travel", effort: "medium", altGroup: "travelAlt",
-        effect: neg(co2Saving, 0),
+        effect: neg(nTrips * perTrip, 0),
         enabler: { name: "ÖBB Nightjet / Interrail", url: "https://www.nightjet.com/" },
-        derivation: { km, srcKm: src.km, people },
-        apply: (s) => {
-          const n = clone(s);
-          // Move one trip from source leg to a nearer train trip (national/continental bucket by km)
-          if (src.kind === "intercontinental") n.inputs.tripsIntercontinental = Math.max(0, n.inputs.tripsIntercontinental - 1);
-          if (src.kind === "continental") n.inputs.tripsContinental = Math.max(0, n.inputs.tripsContinental - 1);
-          if (src.kind === "national") n.inputs.tripsNational = Math.max(0, n.inputs.tripsNational - 1);
-          if (km <= 1000) { n.inputs.tripsNational += 1; n.inputs.modeNational = "train"; n.inputs.kmNational = km; }
-          else { n.inputs.tripsContinental += 1; n.inputs.modeContinental = "train"; n.inputs.kmContinental = km; }
+        derivation: { km, srcKm: src.km, people, trips: nTrips, maxTrips: src.trips, perTrip: Math.round(perTrip) },
+        apply: (st) => {
+          const n = clone(st);
+          const leg = (flightSrc ? swapSource(n.inputs) : largestTrip(n.inputs)) ?? src;
+          const take = effectiveTrainTrips(n, leg);
+          decrementLeg(n, leg, take);
+          addTrainLeg(n, take, km);
           return n;
         },
       });
     }
-    // Frequency: long trip every 2 years (any mode: still saves after flight→train)
-    if (src.trips >= 1) {
-      const co2Saving = src.mode === "car"
-        ? 0.5 * src.km * 0.19
-        : 0.5 * i.travelPeople * src.km * legFactor(src.mode);
+    // Frequency: long trip every 2 years — halves the largest leg by half a
+    // trip. Canonical order puts it BEFORE conversion (see marginalEffects).
+    const freqSrc = largestTrip(i);
+    if (freqSrc && freqSrc.trips >= 1) {
+      const co2Saving = freqSrc.mode === "car"
+        ? 0.5 * freqSrc.km * 0.19
+        : 0.5 * people * freqSrc.km * legFactor(freqSrc.mode);
       push({
         id: "freq", category: "travel", effort: "hard", altGroup: "travelAlt",
         effect: neg(co2Saving, 0),
         enabler: { name: "Interrail Global Pass", url: "https://www.interrail.eu/" },
-        derivation: { people: i.travelPeople },
-        apply: (s) => {
-          const n = clone(s);
-          if (src.kind === "intercontinental") n.inputs.tripsIntercontinental = Math.max(0, n.inputs.tripsIntercontinental - 0.5);
-          if (src.kind === "continental") n.inputs.tripsContinental = Math.max(0, n.inputs.tripsContinental - 0.5);
-          if (src.kind === "national") n.inputs.tripsNational = Math.max(0, n.inputs.tripsNational - 0.5);
+        derivation: { people, srcKm: freqSrc.km },
+        apply: (st) => {
+          const n = clone(st);
+          const leg = largestTrip(n.inputs) ?? freqSrc;
+          decrementLeg(n, leg, 0.5);
           return n;
         },
       });
     }
-    // Same destination, train instead of flight (continental/national only realistic)
-    if (flightSrc && flightSrc.kind !== "intercontinental") {
-      const src = flightSrc;
-      const co2Saving = src.trips * i.travelPeople * src.km * (FLIGHT_CO2E_PKM - TRAIN_PKM);
+    // Same destination, train instead of flight — same N trips, same leg
+    // (continental/national only: intercontinental by train is not realistic).
+    if (flightSrc && flightSrc.kind !== "intercontinental" && flightSrc.kind !== "extra") {
+      const perTrip = people * flightSrc.km * (FLIGHT_CO2E_PKM - TRAIN_PKM);
       push({
         id: "flightTrain", category: "travel", effort: "medium", altGroup: "travelAlt",
-        effect: neg(co2Saving, 0),
+        effect: neg(nTrips * perTrip, 0),
         enabler: { name: "DB / Omio", url: "https://www.omio.com/" },
-        derivation: { km: src.km },
-        apply: (s) => {
-          const n = clone(s);
-          if (src.kind === "continental") n.inputs.modeContinental = "train";
-          if (src.kind === "national") n.inputs.modeNational = "train";
+        derivation: { km: flightSrc.km, srcKm: flightSrc.km, people, trips: nTrips, maxTrips: flightSrc.trips, perTrip: Math.round(perTrip) },
+        apply: (st) => {
+          const n = clone(st);
+          const leg = swapSource(n.inputs) ?? flightSrc;
+          const take = effectiveTrainTrips(n, leg);
+          decrementLeg(n, leg, take);
+          addTrainLeg(n, take, leg.km);
           return n;
         },
       });
@@ -333,10 +384,10 @@ export function buildActions(state: AppState): CoachAction[] {
       derivation: { items: Math.round(totalItems * 0.1) },
       apply: (s) => {
         const n = clone(s);
-        n.inputs.clothesItems = Math.round(n.inputs.clothesItems * 0.9);
-        n.inputs.electronicsItems = Math.round(n.inputs.electronicsItems * 0.9);
-        n.inputs.furnitureItems = Math.round(n.inputs.furnitureItems * 0.9);
-        n.inputs.otherItems = Math.round(n.inputs.otherItems * 0.9);
+        n.inputs.clothesItems *= 0.9;
+        n.inputs.electronicsItems *= 0.9;
+        n.inputs.furnitureItems *= 0.9;
+        n.inputs.otherItems *= 0.9;
         return n;
       },
     });
@@ -431,39 +482,85 @@ export function otherMoves(state: AppState, ref: Triple): CoachAction[] {
 }
 
 /**
- * Sequential scenario engine: actions apply in the order the user tried
- * them, each rebuilt on the state left by the previous ones. The marginal
- * effect of an action can therefore be smaller than standalone (same trip
- * already taken by train, heating already lowered) — declared in the UI,
- * never a silent zero. No altGroup skipping: stacking always moves totals
- * by the true marginal, or the action no longer exists (marginal zero).
+ * Canonical scenario order — fixed, independent of toggle order, so the
+ * same set of moves always gives the same total. Travel pool rule, declared
+ * in the train card: frequency first (halve the largest leg), then train
+ * conversion of the trips that remain (N clamped to the remaining pool),
+ * identically for both variants. Conversion is last on its pool, so its
+ * marginal is exactly the delta of toggling it in the current scenario.
+ */
+const CANONICAL_ORDER = [
+  "thermo", "night", "standby", "wash30", "led",
+  "beef", "tgtg", "carShift", "carShare",
+  "freq", "flightTrain", "hotel3",
+  "residualBag", "buyLess", "phonePlus", "repair",
+];
+const canonicalRank = (id: string): number => {
+  if (id.startsWith("swap-")) return CANONICAL_ORDER.indexOf("flightTrain");
+  const r = CANONICAL_ORDER.indexOf(id);
+  return r === -1 ? CANONICAL_ORDER.length : r;
+};
+/** Selected ids in canonical order; destination swaps are alternatives for
+ *  the same trips — only the last one selected counts, earlier ones are
+ *  superseded with a declared zero marginal. */
+export function canonicalIds(selectedIds: string[]): string[] {
+  const ids = [...new Set(selectedIds)];
+  const lastSwap = [...ids].reverse().find((id) => id.startsWith("swap-"));
+  return ids
+    .filter((id) => !id.startsWith("swap-") || id === lastSwap)
+    .sort((a, b) => canonicalRank(a) - canonicalRank(b));
+}
+
+const calcOf = (s: AppState) => calculate(s.country, s.inputs, s.devices);
+
+/**
+ * Apply the selected moves (canonical order) to a copy of the scan.
+ * The scenario total is ALWAYS this final state recalculated with the
+ * model — never a sum of card effects. Scan itself is never written.
+ */
+export function simulatedState(state: AppState, selectedIds: string[]): AppState {
+  let cur = clone(state);
+  for (const id of canonicalIds(selectedIds)) {
+    const a = buildActions(cur).find((x) => x.id === id);
+    if (a) cur = a.apply(cur);
+  }
+  return cur;
+}
+
+/**
+ * Sequential marginals in canonical order, each one the recalculated delta
+ * of its step. They telescope: sum of marginals = final recalculated total
+ * − baseline, exactly. A superseded swap or a move that no longer exists
+ * after earlier steps gets a declared zero, never a silent contribution.
  */
 export function marginalEffects(
   state: AppState, selectedIds: string[],
 ): Map<string, Triple> {
   const out = new Map<string, Triple>();
-  let cur = clone(state);
   const ids = [...new Set(selectedIds)];
-  // Destination swaps are alternative destinations for the same trip:
-  // only the last one tried counts, earlier ones are superseded (declared).
-  const lastSwap = [...ids].reverse().find((id) => id.startsWith("swap-"));
-  for (const id of ids) {
-    if (id.startsWith("swap-") && id !== lastSwap) { out.set(id, zeroTriple()); continue; }
+  const active = new Set(canonicalIds(ids));
+  for (const id of ids) if (!active.has(id)) out.set(id, zeroTriple());
+  let cur = clone(state);
+  let curTotal = calcOf(cur).total;
+  for (const id of canonicalIds(ids)) {
     const a = buildActions(cur).find((x) => x.id === id);
     if (!a) { out.set(id, zeroTriple()); continue; }
-    out.set(id, a.effect);
     cur = a.apply(cur);
+    const nextTotal = calcOf(cur).total;
+    out.set(id, {
+      co2e: nextTotal.co2e - curTotal.co2e,
+      waste: nextTotal.waste - curTotal.waste,
+    });
+    curTotal = nextTotal;
   }
   return out;
 }
 
-/** Sum of sequential marginal effects — stacking never double-counts. */
+/** Scenario delta vs baseline, from the final recalculated state. */
 export function planSums(state: AppState, selectedIds: string[]): Triple {
-  let sum = zeroTriple();
-  for (const eff of marginalEffects(state, selectedIds).values()) {
-    sum = { co2e: sum.co2e + eff.co2e, waste: sum.waste + eff.waste };
-  }
-  return sum;
+  const base = calcOf(state).total;
+  const fin = calcOf(simulatedState(state, selectedIds)).total;
+  return { co2e: fin.co2e - base.co2e, waste: fin.waste - base.waste };
 }
 
 /** Compensation providers, unit prices re-verified on primary pages 2026-12-29. */
@@ -511,34 +608,30 @@ export function totalsAfter(state: AppState): Triple {
   return calculate(state.country, state.inputs, state.devices).total;
 }
 
-/** Sequential marginal effects summed per category. Pure: inputs untouched. */
+/** Per-category delta of the scenario: final recalculated categories − baseline. */
 export function sumsByCategory(
   state: AppState, selectedIds: string[],
 ): Record<CategoryId, Triple> {
-  const cats = new Map(buildActions(state).map((a) => [a.id, a.category]));
+  const base = calcOf(state).byCategory;
+  const fin = calcOf(simulatedState(state, selectedIds)).byCategory;
   const out = {} as Record<CategoryId, Triple>;
-  for (const [id, eff] of marginalEffects(state, selectedIds)) {
-    const cat = cats.get(id);
-    if (!cat) continue;
-    const cur = out[cat] ?? zeroTriple();
-    out[cat] = { co2e: cur.co2e + eff.co2e, waste: cur.waste + eff.waste };
+  for (const cat of Object.keys(base) as CategoryId[]) {
+    out[cat] = {
+      co2e: fin[cat].co2e - base[cat].co2e,
+      waste: fin[cat].waste - base[cat].waste,
+    };
   }
   return out;
 }
 
-/** Category triples after simulating selected actions on top of a base calc. Scan untouched. */
+/** Category triples of the scenario: the final simulated state recalculated
+ *  with the model (base kept in the signature for call-site clarity; with no
+ *  moves selected the recalculation equals it). Scan untouched. */
 export function simulatedByCategory(
   state: AppState, base: Record<CategoryId, Triple>, selectedIds: string[],
 ): Record<CategoryId, Triple> {
-  const sums = sumsByCategory(state, selectedIds);
-  const out = JSON.parse(JSON.stringify(base)) as Record<CategoryId, Triple>;
-  for (const [cat, eff] of Object.entries(sums) as Array<[CategoryId, Triple]>) {
-    const c = out[cat];
-    if (!c) continue;
-    c.co2e = Math.max(0, c.co2e + eff.co2e);
-    c.waste = Math.max(0, c.waste + eff.waste);
-  }
-  return out;
+  void base;
+  return calcOf(simulatedState(state, selectedIds)).byCategory;
 }
 
 /** Explicit i18n keys for already-done acknowledgements (no string munging). */

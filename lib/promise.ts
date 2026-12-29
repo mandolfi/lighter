@@ -18,11 +18,14 @@ export interface PromiseActionSnapshot {
   category: CategoryId;
   /** Effect at declaration time (negative = saving), frozen with the promise. */
   effect: Triple;
+  /** Train variants only: how many source-leg trips were converted (shared
+   *  stepper N at commit time). Absent on older snapshots. */
+  trips?: number;
 }
 
 export interface PromiseHistoryEntry {
   at: string; // ISO date
-  kind: "created" | "added" | "removed" | "checkin" | "compensation";
+  kind: "created" | "added" | "removed" | "checkin" | "compensation" | "modified";
   detail: string; // action id or quarter key
 }
 
@@ -158,6 +161,17 @@ export function modifyPromise(p: PromiseState, at: string, add?: PromiseActionSn
     next.actions = next.actions.filter((a) => a.id !== removeId);
     next.history.push({ at, kind: "removed", detail: removeId });
   }
+  return next;
+}
+
+/** Update a committed action's snapshot (e.g. train stepper N changed and
+ *  re-committed): baseline never moves, history records the change. */
+export function updatePromiseAction(p: PromiseState, at: string, snap: PromiseActionSnapshot): PromiseState {
+  const next: PromiseState = JSON.parse(JSON.stringify(p)) as PromiseState;
+  const idx = next.actions.findIndex((a) => a.id === snap.id);
+  if (idx === -1) return modifyPromise(p, at, snap);
+  next.actions[idx] = { ...snap, effect: { ...snap.effect } };
+  next.history.push({ at, kind: "modified", detail: snap.trips != null ? `${snap.id}:${snap.trips}` : snap.id });
   return next;
 }
 

@@ -173,9 +173,17 @@ export interface Inputs {
   foodWasteKgWeek: number;
   oldBulbs: number;
   tgtgBagsWeek: number;
+  /** Scenario-only converted trip legs (see ExtraLeg). Empty in the scan. */
+  extraLegs: ExtraLeg[];
+  /** Scenario-only extra transit passenger-km (car km shifted to train/bus). */
+  extraTransitPkm: number;
 }
 
 export type TravelMode = "flight" | "train" | "car" | "bus";
+
+/** Extra simulated leg (scenario only): e.g. N flight trips converted to
+ *  train while the rest of the leg stays in the air. Never a scan field. */
+export interface ExtraLeg { trips: number; km: number; mode: TravelMode }
 
 export interface FreeCompensation {
   id: string;
@@ -222,6 +230,9 @@ export interface AppState {
   horizonMonths: 1 | 3;
   swapChoice: string;
   swapKm: number | null;
+  /** How many source-leg trips the train variants convert (shared stepper,
+   *  same perimeter for both variants). null = all trips of the leg. */
+  trainTrips: number | null;
 }
 
 export function defaultDevices(): Record<string, DeviceState> {
@@ -309,6 +320,8 @@ export function presetInputs(country: Country): Inputs {
     indoorTempC: 21,
     washTempC: 60,
     foodWasteKgWeek: 0,
+    extraLegs: [],
+    extraTransitPkm: 0,
   };
 }
 
@@ -337,6 +350,7 @@ export function defaultState(): AppState {
     horizonMonths: 3,
     swapChoice: "alps",
     swapKm: null,
+    trainTrips: null,
   };
 }
 
@@ -561,7 +575,9 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
     (i.beefKgWeek * f.beef + i.porkKgWeek * f.pork + i.poultryKgWeek * f.poultry +
       i.cheeseKgWeek * f.cheese + i.milkLWeek * f.milk + (i.eggsWeek * 0.06) * f.eggs +
       i.breadKgWeek * f.bread + i.legumesKgWeek * f.legumes);
-  by.food = { co2e: foodCo2, waste: 0 };
+  // Too Good To Go bags already in use avoid food CO2e (provider LCA
+  // 2.7 kg/bag); scan preset is 0, the scenario action sets it.
+  by.food = { co2e: Math.max(0, foodCo2 - (i.tgtgBagsWeek ?? 0) * 52 * 2.7), waste: 0 };
 
   // Mobility: car vehicle-km once; transit passenger-km summed.
   const carFactor = CAR_FACTOR[i.carFuel];
@@ -569,7 +585,8 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   const ownCarKm = (i.carsCount ?? 1) > 0 ? i.carKm + ((i.carsCount ?? 1) >= 2 ? (i.secondCarKm ?? 0) : 0) : 0;
   by.mobility = {
     // Rental/sharing km at petrol factor 0.19 — declared assumption.
-    co2e: ownCarKm * carFactor + (i.rentalCarKm ?? 0) * 0.19 + transitPkm * TRANSIT_FACTOR,
+    co2e: ownCarKm * carFactor + (i.rentalCarKm ?? 0) * 0.19
+      + (transitPkm + (i.extraTransitPkm ?? 0)) * TRANSIT_FACTOR,
     waste: 0,
   };
 
@@ -581,6 +598,7 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
     [i.tripsNational, i.kmNational, i.modeNational],
     [i.tripsContinental, i.kmContinental, i.modeContinental],
     [i.tripsIntercontinental, i.kmIntercontinental, i.modeIntercontinental],
+    ...(i.extraLegs ?? []).map((l): [number, number, TravelMode] => [l.trips, l.km, l.mode]),
   ];
   for (const [trips, km, mode] of legs) {
     const pkm = travelPkm(trips, i.travelPeople, km);
