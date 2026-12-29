@@ -143,17 +143,33 @@ export function compensationPresets(
   ];
 }
 
+/**
+ * Add (or update) a free compensation. One line per provider: re-tapping
+ * "Add" never duplicates, and adding again with a changed quantity updates
+ * the existing line in place. Bug 2026-12-29: every tap appended a silent
+ * duplicate while the card looked unchanged ("user experience ZERO").
+ */
 export function addFreeCompensation(
   state: AppState, free: Omit<FreeCompensation, "id">, today: string,
 ): AppState {
   const s = clone(state);
   if (!s.freeCompensations) s.freeCompensations = [];
   if (free.quantity > 0 && COMP_PROVIDERS.some((p) => p.id === free.providerId)) {
-    s.freeCompensations = [...s.freeCompensations,
-      { ...free, id: `${free.providerId}-${s.freeCompensations.length}-${Math.round(free.quantity)}` }];
+    const existing = s.freeCompensations.find((f) => f.providerId === free.providerId);
+    s.freeCompensations = existing
+      ? s.freeCompensations.map((f) => (f.id === existing.id ? { ...f, ...free } : f))
+      : [...s.freeCompensations,
+        { ...free, id: `${free.providerId}-${s.freeCompensations.length}-${Math.round(free.quantity)}` }];
   }
   syncPromiseCompensations(s, today);
   return s;
+}
+
+/** The added line for a provider card, if any (drives the card state). */
+export function freeCompensationFor(
+  state: AppState, providerId: string,
+): CompensationLine | undefined {
+  return freeCompensationLines(state).find((l) => l.providerId === providerId);
 }
 
 export function removeFreeCompensation(state: AppState, freeId: string, today: string): AppState {
@@ -380,8 +396,15 @@ export function pruneInvalidDraft(state: AppState): AppState {
   for (const key of Object.keys(s.compensationChoices ?? {})) {
     if (!valid.has(key.split(":")[0])) delete s.compensationChoices[key];
   }
-  s.freeCompensations = (s.freeCompensations ?? []).filter(
-    (f) => f.quantity > 0 && COMP_PROVIDERS.some((p) => p.id === f.providerId));
+  // One line per provider; older saves may hold silent duplicates from
+  // repeated taps — keep the last one, drop the rest.
+  const byProvider = new Map<string, FreeCompensation>();
+  for (const f of s.freeCompensations ?? []) {
+    if (f.quantity > 0 && COMP_PROVIDERS.some((p) => p.id === f.providerId)) {
+      byProvider.set(f.providerId, f);
+    }
+  }
+  s.freeCompensations = [...byProvider.values()];
   // Train stepper N: invalid -> all trips; scan shrank the leg -> clamp.
   if (s.trainTrips != null && (!Number.isFinite(s.trainTrips) || s.trainTrips < 1)) s.trainTrips = null;
   if (s.trainTrips != null) {

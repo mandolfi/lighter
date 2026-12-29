@@ -17,14 +17,14 @@ import {
 } from "@/lib/actions";
 import {
   STEPS, Step, addFreeCompensation, commitScenario, compensationFocus, compensationLines,
-  compensationPresets, compensationTotals, draftSummary, freeCompensationLines,
+  compensationPresets, compensationTotals, draftSummary, freeCompensationFor, freeCompensationLines,
   includedCompensationLines, markCompensate, migrateDraft, nextCheckpoint, promiseView, pruneInvalidDraft, redeclareBaseline,
   removeFreeCompensation, scenarioActionIds, setCompensationChoice, setTrainTrips, snapshotFor,
   toPromiseCompensations, toggleTry, unmarkCompensate,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
-import { ChartSeries, NOT_MODELLED, Register, absoluteStacked, buildChartRows, compensationResidual } from "@/lib/chart";
+import { ChartSeries, NOT_MODELLED, Register, absoluteStacked, buildChartRows, compensationResidual, plasticCoverage } from "@/lib/chart";
 import {
   addMonths, checkinDates, createPromise, migratePromise, promiseDeadline,
   promiseTarget, promiseVerdict,
@@ -833,12 +833,80 @@ function StickyScenarioChart({ series }: { series: UiSeries[] }) {
 }
 
 
+/** Waste & plastic chart with the same dignity as CO2e: absolute waste bars
+ *  (Now / Scenario-or-Promise / Reference, by category) plus the plastic
+ *  coverage bar — produced from your bags, funded collection hatched,
+ *  uncovered residue solid. Funding improves coverage/residue; the kilos
+ *  you generate never shrink because of a payment. */
+function WastePlasticChart({ series, plasticProducedKg, plasticFundedKg }: {
+  series: UiSeries[]; plasticProducedKg: number; plasticFundedKg: number;
+}) {
+  const { T, lang } = useContext(Ctx)!;
+  const comp = absoluteStacked(series, "waste");
+  const cov = plasticCoverage(plasticProducedKg, plasticFundedKg);
+  const scale = Math.max(1, cov.producedKg, cov.fundedKg);
+  const fmtVal = (v: number) => `${fmt(lang, v)} kg`;
+  return (
+    <div data-testid="waste-chart">
+      <b className="small">{T("wasteChartTitle")} ({T("regWaste")}{T("perYear")})</b>
+      {comp.map((c) => {
+        const meta = series.find((x) => x.id === c.seriesId)!;
+        return (
+          <div className="comp-row abs" key={c.seriesId}>
+            <span className="who">{meta.label}</span>
+            <div className="comp-track">
+              <div className="comp-bar" style={{ width: `${c.barWidthPct}%` }}>
+                {c.segments.map((sh) => (
+                  <div key={sh.category} className="comp-seg"
+                    title={`${T(CAT_TITLE[sh.category])} ${fmtVal(sh.value)}${T("perYear")}`}
+                    style={{ width: `${sh.widthPct}%`, background: CAT_COLOR[sh.category] }} />
+                ))}
+              </div>
+            </div>
+            <span className="chart-val">{fmtVal(c.total)}</span>
+          </div>
+        );
+      })}
+      <div className="comp-row abs" data-testid="plastic-coverage-bar">
+        <span className="who">{T("plasticBarLabel")}</span>
+        <div className="comp-track">
+          <div className="comp-bar" style={{ width: `${(Math.max(cov.producedKg, cov.fundedKg) / scale) * 100}%` }}>
+            {cov.uncoveredKg > 0 && (
+              <div className="comp-seg residual"
+                title={`${T("plasticProducedLabel")}: ${fmtVal(cov.producedKg)}${T("perYear")}`}
+                style={{ width: `${(cov.uncoveredKg / Math.max(1, cov.producedKg, cov.fundedKg)) * 100}%` }} />
+            )}
+            {cov.fundedKg > 0 && (
+              <div className="comp-seg hatched"
+                title={`${T("plasticFundedLabel")}: ${fmtVal(cov.fundedKg)}${T("perYear")}`}
+                style={{ width: `${(cov.fundedKg / Math.max(1, cov.producedKg, cov.fundedKg)) * 100}%` }} />
+            )}
+          </div>
+        </div>
+        <span className="chart-val">{fmtVal(cov.uncoveredKg)}</span>
+      </div>
+      <p className="small residual-caption" data-testid="plastic-coverage-caption">
+        <b>{T("plasticCoverageLabel")
+          .replace("{produced}", fmt(lang, cov.producedKg))
+          .replace("{funded}", fmt(lang, cov.fundedKg))
+          .replace("{pct}", fmt(lang, Math.round(cov.coveragePct)))
+          .replace("{residue}", fmt(lang, cov.uncoveredKg))}</b>
+        {cov.excessKg > 0 && <> · {T("plasticExcess").replace("{kg}", fmt(lang, cov.excessKg))}</>}
+        <br /><span className="muted">{T("plasticCoverageNote")}</span>
+      </p>
+    </div>
+  );
+}
+
 /** Other levers header chart: Now / With scenario / Reference plus the
  *  residual-after-compensation bar. The hatched part is the compensated
  *  portion of the scenario (contributions account); the footprint and the
  *  scenario bar themselves never shrink because of a payment. CO2e only:
  *  plastic and trees live in separate registers and never enter this bar. */
-function LeversChart({ series, compensatedKg }: { series: UiSeries[]; compensatedKg: number }) {
+function LeversChart({ series, compensatedKg, plasticProducedKg, plasticFundedKg }: {
+  series: UiSeries[]; compensatedKg: number;
+  plasticProducedKg: number; plasticFundedKg: number;
+}) {
   const { T, lang } = useContext(Ctx)!;
   const [open, setOpen] = useState(true);
   const comp = absoluteStacked(series, "co2e");
@@ -896,6 +964,8 @@ function LeversChart({ series, compensatedKg }: { series: UiSeries[]; compensate
             {residual.excessKg > 0 && <> · {fill("residualExcess", residual.excessKg)}</>}
             <br /><span className="muted">{T("residualChartNote")}</span>
           </p>
+          <WastePlasticChart series={series}
+            plasticProducedKg={plasticProducedKg} plasticFundedKg={plasticFundedKg} />
         </>
       )}
     </div>
@@ -922,6 +992,16 @@ export default function ImpactApp() {
   const [compPlasticKg, setCompPlasticKg] = useState<number | null>(null);
   const [compTrees, setCompTrees] = useState(50);
   const [compFocus, setCompFocus] = useState<{ actionId: string; kgCo2e: number; kgWaste: number } | null>(null);
+  // Immediate feedback for every compensation add/update/remove: the tap
+  // must visibly do something in the viewport (bug 2026-12-29: card and
+  // chart looked unchanged, "user experience ZERO").
+  const [compFeedback, setCompFeedback] = useState<null | {
+    kind: "added" | "updated" | "removed";
+    providerId: string; providerName: string;
+    register: "co2e" | "waste" | "plastic" | "trees";
+    quantity: number; prevQuantity: number | null; source: string;
+    residualKey?: string;
+  }>(null);
   const suppressSave = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -1045,6 +1125,55 @@ export default function ImpactApp() {
   const plasticStreamKg = plasticStreamKgYear(state.inputs);
   const plasticAmount = compPlasticKg ?? Math.round(plasticStreamKg);
   const promiseEmpty = !promise && draftIds.length === 0 && includedComp.length === 0;
+  const compQtyLabel = (register: string, qty: number) =>
+    register === "trees" ? `${fmt(lang, qty)} ${T("compSource_trees").toLowerCase()}`
+      : register === "plastic" || register === "waste"
+        ? `${fmt(lang, qty)} kg ${T("compSource_plastic").toLowerCase()}`
+        : `${fmt(lang, qty)} kg CO₂e`;
+  const compCostLabel = (costEur: number | null, costUsd: number | null) =>
+    costEur != null ? `${fmtEur(lang, costEur)} (${T("estimate")})`
+      : costUsd != null ? `${fmt(lang, costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite");
+  /** Add/update a free compensation with immediate visible feedback. */
+  const addCompWithFeedback = (
+    pr: (typeof COMP_PROVIDERS)[number], quantity: number,
+  ) => {
+    const register = pr.register === "waste" ? "plastic" : pr.register;
+    const prev = freeCompensationFor(state, pr.id);
+    const source = pr.register === "co2e" ? compSource : pr.register;
+    patch((st) => addFreeCompensation(st,
+      { register, providerId: pr.id, quantity, source }, today));
+    setCompFeedback({
+      kind: prev ? "updated" : "added", providerId: pr.id, providerName: pr.name,
+      register, quantity, prevQuantity: prev ? prev.kg : null, source,
+    });
+  };
+  const removeCompWithFeedback = (line: (typeof freeCompLines)[number]) => {
+    if (!line.freeId) return;
+    patch((st) => removeFreeCompensation(st, line.freeId!, today));
+    setCompFeedback({
+      kind: "removed", providerId: line.providerId, providerName: line.providerName,
+      register: line.register, quantity: line.kg, prevQuantity: line.kg,
+      source: line.source ?? "custom",
+    });
+  };
+  const undoCompFeedback = () => {
+    if (!compFeedback) return;
+    const fb = compFeedback;
+    if (fb.residualKey) {
+      patch((st) => setCompensationChoice(st, fb.residualKey!, fb.providerId,
+        fb.kind === "removed", today));
+    } else if (fb.kind === "added") {
+      const line = freeCompensationFor(state, fb.providerId);
+      if (line?.freeId) patch((st) => removeFreeCompensation(st, line.freeId!, today));
+    } else {
+      patch((st) => addFreeCompensation(st, {
+        register: fb.register === "waste" ? "plastic" : fb.register,
+        providerId: fb.providerId,
+        quantity: fb.prevQuantity ?? fb.quantity, source: fb.source,
+      }, today));
+    }
+    setCompFeedback(null);
+  };
   const scenarioCommitted = draftIds.length > 0 &&
     JSON.stringify([...draftIds].sort()) === JSON.stringify([...scenarioIds].sort()) &&
     Math.abs(draftSums.co2e - scenarioSums.co2e) < 0.5 &&
@@ -1135,8 +1264,11 @@ export default function ImpactApp() {
       : pr.usdPerLb != null
         ? `${fmt(lang, quantity * 2.20462 * pr.usdPerLb, 2)} $ (${T("estimate")})`
         : T("priceOnSite");
+    const added = freeCompensationFor(state, pr.id);
+    const qtyChanged = !!added && Math.abs(added.kg - quantity) > 0.001;
     return (
-      <div className="svc-card" key={pr.id} data-lever={pr.id}>
+      <div className={`svc-card${added ? " added" : ""}`} key={pr.id} data-lever={pr.id}
+        data-comp-added={added ? "1" : undefined}>
         <h3><a href={pr.url} target="_blank" rel="noreferrer">{pr.name} ↗</a></h3>
         <p>{T("compDesc_" + pr.id)}</p>
         <div className="svc-meta">
@@ -1156,14 +1288,38 @@ export default function ImpactApp() {
         ) : (
           <>
             <p>{T("estCostLabel")}: <b>{est}</b></p>
-            <button className="btn small" disabled={quantity <= 0}
-              onClick={() => patch((st) => addFreeCompensation(st, {
-                register: pr.register === "waste" ? "plastic" : pr.register,
-                providerId: pr.id, quantity,
-                source: pr.register === "co2e" ? compSource : pr.register,
-              }, today))}>
-              {T("compAddToPromise")}
-            </button>
+            {added && (
+              <p className="comp-added-badge" role="status" data-testid={`comp-added-${pr.id}`}>
+                {T("compInPromise")
+                  .replace("{qty}", compQtyLabel(added.register, added.kg))
+                  .replace("{provider}", pr.name)}
+                {" · "}{compCostLabel(added.costEur, added.costUsd)}
+              </p>
+            )}
+            {qtyChanged && added && (
+              <p className="small warn">{T("compQtyChanged")
+                .replace("{qty}", compQtyLabel(added.register, added.kg))}</p>
+            )}
+            <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {!added && (
+                <button className="btn small" disabled={quantity <= 0}
+                  onClick={() => addCompWithFeedback(pr, quantity)}>
+                  {T("compAddToPromise")}
+                </button>
+              )}
+              {added && qtyChanged && (
+                <button className="btn small" disabled={quantity <= 0}
+                  onClick={() => addCompWithFeedback(pr, quantity)}>
+                  {T("compUpdateQty").replace("{qty}", compQtyLabel(pr.register, quantity))}
+                </button>
+              )}
+              {added && (
+                <button className="btn small ghost" aria-pressed="true"
+                  onClick={() => removeCompWithFeedback(added)}>
+                  {T("compRemoveFromPromise")}
+                </button>
+              )}
+            </div>
           </>
         )}
       </div>
@@ -1537,6 +1693,10 @@ export default function ImpactApp() {
                 document.getElementById(`cat-${c}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
               }}
             />
+            <WastePlasticChart series={[
+              { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
+              { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
+            ]} plasticProducedKg={plasticStreamKg} plasticFundedKg={compTotals.plasticKg} />
           </div>
 
           <div className="card">
@@ -1739,6 +1899,11 @@ export default function ImpactApp() {
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ]}
             />
+            <WastePlasticChart series={[
+              { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
+              { id: "promise", label: T("seriesPromise"), color: "#84cc16", byCategory: pView.byCategory, total: pView.total },
+              { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
+            ]} plasticProducedKg={plasticStreamKg} plasticFundedKg={compTotals.plasticKg} />
             </>
             )}
           </div>
@@ -1782,14 +1947,20 @@ export default function ImpactApp() {
                 </ul>
               ) : <p className="muted">{T("promiseEmpty")}</p>}
               <h4>{T("promisedComp")}</h4>
-              {(promise?.compensations?.length || includedComp.length) ? (
-                <ul>
-                  {(promise?.compensations ?? toPromiseCompensations(includedComp)).map((c) => (
-                    <li key={`${c.actionId}:${c.register}`} style={{ marginBottom: 6 }}>
-                      <b>{c.source ? T("compSource_" + c.source) : actionTitle(c.actionId)}</b> — {COMP_PROVIDERS.find((p) => p.id === c.providerId)?.name ?? c.providerId} ·{" "}
-                      {fmt(lang, c.kg)} {c.register === "trees" ? T("compSource_trees") : c.register === "co2e" ? "kg CO₂e" : "kg"} ·{" "}
-                      {c.costEur != null ? `${fmtEur(lang, c.costEur)} (${T("estimate")})`
-                        : c.costUsd != null ? `${fmt(lang, c.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}
+              {includedComp.length ? (
+                <ul data-testid="promise-contributions">
+                  {includedComp.map((l) => (
+                    <li key={l.key} style={{ marginBottom: 6 }}>
+                      <b>{l.providerName}</b> · {compQtyLabel(l.register, l.kg)} · {compCostLabel(l.costEur, l.costUsd)}{" "}
+                      <button className="btn small ghost" onClick={() => {
+                        if (l.freeId) removeCompWithFeedback(l);
+                        else {
+                          patch((st) => setCompensationChoice(st, l.key, l.providerId, false, today));
+                          setCompFeedback({ kind: "removed", providerId: l.providerId, providerName: l.providerName,
+                            register: l.register, quantity: l.kg, prevQuantity: l.kg,
+                            source: l.source ?? "custom", residualKey: l.key });
+                        }
+                      }}>{T("compRemove")}</button>
                     </li>
                   ))}
                 </ul>
@@ -1798,7 +1969,9 @@ export default function ImpactApp() {
                 <p><b>{T("compTotalLabel")}:</b>{" "}
                   {compTotals.eur > 0 && <>{fmtEur(lang, compTotals.eur)} ({T("estimate")})</>}
                   {compTotals.usd > 0 && <> · {fmt(lang, compTotals.usd, 2)} $</>}
-                  {" "}· {fmt(lang, compTotals.co2eKg)} kg CO₂e</p>
+                  {" "}· {fmt(lang, compTotals.co2eKg)} kg CO₂e
+                  {" "}· {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic").toLowerCase()}
+                  {" "}· {fmt(lang, compTotals.trees)} {T("compSource_trees").toLowerCase()}</p>
               )}
               <p className="small muted">{T("separateAccount")}</p>
               <table className="src"><tbody>
@@ -1883,6 +2056,13 @@ export default function ImpactApp() {
             { id: "scenario", label: T("seriesScenario"), color: "#84cc16", byCategory: scenarioByCat, total: scenarioTotal },
             { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
           ]} />
+          <div className="card">
+            <WastePlasticChart series={[
+              { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
+              { id: "scenario", label: T("seriesScenario"), color: "#84cc16", byCategory: scenarioByCat, total: scenarioTotal },
+              { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
+            ]} plasticProducedKg={plasticStreamKg} plasticFundedKg={compTotals.plasticKg} />
+          </div>
           {(() => {
             const train = allActions.filter(isTrainVariant);
             const rest = allActions.filter((a) => !isTrainVariant(a));
@@ -1935,6 +2115,8 @@ export default function ImpactApp() {
               { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
             ]}
             compensatedKg={compTotals.co2eKg}
+            plasticProducedKg={plasticStreamKg}
+            plasticFundedKg={compTotals.plasticKg}
           />
           {commitNote != null && (
             <p className="commit-banner">{T("commitDone").replace("{n}", String(commitNote))}</p>
@@ -1944,6 +2126,39 @@ export default function ImpactApp() {
             reference={benchmark.total}
             nowLabel={T("seriesNow")}
             nextLabel={draftIds.length > 0 ? T("seriesPromise") : T("seriesScenario")} />
+          <div className="card contributions-summary" data-testid="contributions-summary" role="status">
+            <h3 style={{ marginTop: 0 }}>{T("contributionsSummaryTitle")}</h3>
+            <p style={{ margin: "4px 0" }}>
+              <b>{T("co2CompensatedLabel")}: {fmt(lang, compTotals.co2eKg)} kg CO₂e</b>
+              {" · "}<b>{T("plasticFundedLabel")}: {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic").toLowerCase()}</b>
+              {" · "}<b>{T("treesFundedLabel")}: {fmt(lang, compTotals.trees)}</b>
+              {(compTotals.eur > 0 || compTotals.usd > 0) && (
+                <>{" · "}{compTotals.eur > 0 && <>{fmtEur(lang, compTotals.eur)} ({T("estimate")})</>}
+                {compTotals.usd > 0 && <> {fmt(lang, compTotals.usd, 2)} $</>}</>
+              )}
+            </p>
+            {includedComp.length === 0 ? (
+              <p className="small muted" style={{ margin: "4px 0" }}>{T("compSummaryEmpty")}</p>
+            ) : (
+              <ul style={{ margin: "6px 0", paddingLeft: 18 }}>
+                {includedComp.map((l) => (
+                  <li key={l.key} style={{ marginBottom: 4 }}>
+                    <b>{l.providerName}</b> · {compQtyLabel(l.register, l.kg)} · {compCostLabel(l.costEur, l.costUsd)}{" "}
+                    <button className="btn small ghost" onClick={() => {
+                      if (l.freeId) removeCompWithFeedback(l);
+                      else {
+                        patch((st) => setCompensationChoice(st, l.key, l.providerId, false, today));
+                        setCompFeedback({ kind: "removed", providerId: l.providerId, providerName: l.providerName,
+                          register: l.register, quantity: l.kg, prevQuantity: l.kg,
+                          source: l.source ?? "custom", residualKey: l.key });
+                      }
+                    }}>{T("compRemove")}</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="small muted" style={{ margin: "4px 0 0" }}>{T("separateAccount")}</p>
+          </div>
           <nav className="lever-nav" aria-label={T("leversTitle")} data-testid="lever-nav">
             {([
               ["levers-compensa", T("navCompCo2")],
@@ -2032,7 +2247,8 @@ export default function ImpactApp() {
               </div>
             )}
             {compLines.length ? compLines.map((line) => (
-              <div className="card" key={line.key}>
+              <div className={`card${line.included ? " comp-line-added" : ""}`} key={line.key}
+                data-comp-added={line.included ? "1" : undefined}>
                 <h4 style={{ marginTop: 0 }}>{actionTitle(line.actionId)}</h4>
                 <p>
                   {T("residualLabel")}: <b>{fmt(lang, line.kg)} kg {line.register === "co2e" ? "CO₂e" : ""}</b>
@@ -2056,10 +2272,26 @@ export default function ImpactApp() {
                 <p className="small">
                   <a href={line.url} target="_blank" rel="noreferrer">{line.providerName} ↗</a> · {T("compNote_" + line.providerId)}
                 </p>
+                {line.included && (
+                  <p className="comp-added-badge" role="status">
+                    {T("compInPromise")
+                      .replace("{qty}", compQtyLabel(line.register, line.kg))
+                      .replace("{provider}", line.providerName)}
+                    {" · "}{compCostLabel(line.costEur, line.costUsd)}
+                  </p>
+                )}
                 <div className="row" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                  <button className={`btn small ${line.included ? "" : "ghost"}`} aria-pressed={line.included}
-                    onClick={() => patch((st) => setCompensationChoice(st, line.key, line.providerId, !line.included, today))}>
-                    {line.included ? "✓ " : ""}{T("includeInPromise")}
+                  <button className={`btn small ${line.included ? "ghost" : ""}`} aria-pressed={line.included}
+                    onClick={() => {
+                      patch((st) => setCompensationChoice(st, line.key, line.providerId, !line.included, today));
+                      setCompFeedback({
+                        kind: line.included ? "removed" : "added",
+                        providerId: line.providerId, providerName: line.providerName,
+                        register: line.register, quantity: line.kg, prevQuantity: line.kg,
+                        source: "custom", residualKey: line.key,
+                      });
+                    }}>
+                    {line.included ? T("compRemoveFromPromise") : T("compAddToPromise")}
                   </button>
                   <button className="btn small ghost" onClick={() => {
                     patch((st) => unmarkCompensate(st, line.actionId, today));
@@ -2159,7 +2391,7 @@ export default function ImpactApp() {
                         {l.costEur != null ? `${fmtEur(lang, l.costEur)} (${T("estimate")})`
                           : l.costUsd != null ? `${fmt(lang, l.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}{" "}
                         <button className="btn small ghost"
-                          onClick={() => patch((st) => removeFreeCompensation(st, l.freeId!, today))}>
+                          onClick={() => removeCompWithFeedback(l)}>
                           {T("compRemove")}
                         </button>
                       </li>
@@ -2208,10 +2440,10 @@ export default function ImpactApp() {
             <p className="muted">{T("checkpointsSub")}</p>
             <AbsSummary now={calc.total} next={pView.total} reference={benchmark.total}
               nowLabel={T("seriesNow")} nextLabel={T("seriesPromise")} />
-            {(promise?.compensations?.length ?? 0) > 0 && (
-              <p className="small"><b>{T("compCheckpointNote")}</b>{" "}
-                {(promise!.compensations ?? []).map((c) =>
-                  `${COMP_PROVIDERS.find((p) => p.id === c.providerId)?.name ?? c.providerId} ${fmt(lang, c.kg)} ${c.register === "trees" ? T("compSource_trees") : c.register === "co2e" ? "kg CO₂e" : "kg"}`).join(" · ")}
+            {includedComp.length > 0 && (
+              <p className="small" data-testid="checkpoint-contributions"><b>{T("compCheckpointNote")}</b>{" "}
+                {includedComp.map((l) => `${l.providerName} ${compQtyLabel(l.register, l.kg)}`).join(" · ")}
+                {" — "}{fmt(lang, compTotals.co2eKg)} kg CO₂e · {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic").toLowerCase()} · {fmt(lang, compTotals.trees)} {T("compSource_trees").toLowerCase()}
               </p>
             )}
             {promise ? (
@@ -2333,6 +2565,25 @@ export default function ImpactApp() {
             {T("sourcesExcluded")}
           </div>
         </>
+      )}
+      {compFeedback && (
+        <div className="comp-toast" role="status" aria-live="polite" data-testid="comp-toast">
+          <div>
+            <b>{T(compFeedback.kind === "added" ? "compAddedToast"
+              : compFeedback.kind === "updated" ? "compUpdatedToast" : "compRemovedToast")
+              .replace("{qty}", compQtyLabel(compFeedback.register, compFeedback.quantity))
+              .replace("{provider}", compFeedback.providerName)}</b>
+            <div className="small">{T("compToastSeparate_" + compFeedback.register)}</div>
+          </div>
+          <div className="comp-toast-actions">
+            <button className="btn small" onClick={() => { setCompFeedback(null); goTab("promise"); }}>
+              {T("seePromise")}
+            </button>
+            <button className="btn small ghost" onClick={undoCompFeedback}>{T("undo")}</button>
+            <button className="btn small ghost" aria-label={T("close")}
+              onClick={() => setCompFeedback(null)}>✕</button>
+          </div>
+        </div>
       )}
     </div>
     </Ctx.Provider>

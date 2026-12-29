@@ -160,6 +160,38 @@ export interface CompensationResidual {
   excessKg: number;
 }
 
+export interface PlasticCoverage {
+  producedKg: number;
+  fundedKg: number;
+  /** funded portion that fits inside the produced-plastic bar */
+  appliedKg: number;
+  /** produced plastic not covered by funded collection, clamped at 0 */
+  uncoveredKg: number;
+  /** funded beyond your own plastic stream, declared separately */
+  excessKg: number;
+  /** coverage % of your plastic stream (can exceed 100, declared) */
+  coveragePct: number;
+}
+
+/**
+ * Plastic coverage bar: plastic you produce (from your bags) vs collection
+ * you fund elsewhere (contributions account). Funding collection improves
+ * COVERAGE / uncovered residue — it never reduces the kilos you generate.
+ */
+export function plasticCoverage(producedKg: number, fundedKg: number): PlasticCoverage {
+  const produced = Math.max(0, producedKg);
+  const funded = Math.max(0, fundedKg);
+  const applied = Math.min(produced, funded);
+  return {
+    producedKg: produced,
+    fundedKg: funded,
+    appliedKg: applied,
+    uncoveredKg: Math.max(0, produced - funded),
+    excessKg: Math.max(0, funded - produced),
+    coveragePct: produced > 0 ? (funded / produced) * 100 : 0,
+  };
+}
+
 /** Residual after ADDED CO2e compensations. Pure arithmetic for the
  *  contributions account: it never reduces the footprint/scenario itself. */
 export function compensationResidual(scenarioKg: number, compensatedKg: number): CompensationResidual {
