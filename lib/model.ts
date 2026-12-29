@@ -109,7 +109,18 @@ export interface Inputs {
   legumesKgWeek: number;
   foodSpendEurMonth: number;
   // Mobility (household / year)
+  /** How many cars the household owns: 0, 1, 2 (= 2 or more). Asked first. */
+  carsCount: number;
   carKm: number;
+  /** Km/year of the second car, when carsCount >= 2. */
+  secondCarKm: number;
+  /** Occasional rental / car-sharing / taxi km per year (mainly 0-car homes). */
+  rentalCarKm: number;
+  rentalCarEurYear: number;
+  /** Editable assumption: below this km/year, car sharing may beat owning. */
+  carShareThresholdKm: number;
+  /** Editable car-sharing tariff €/km; 0 = not modelled. DE preset: MILES from-price. */
+  carShareEurKm: number;
   carFuel: "petrol" | "diesel" | "electric" | "hybrid";
   carCostEurMonth: number;
   transitTripKm: number; // round trip, per person
@@ -164,6 +175,12 @@ export interface Inputs {
   // Coach helpers
   standbyWatts: number;
   washCyclesWeek: number;
+  /** Declared indoor temperature °C — thermostat action only above 20. */
+  indoorTempC: number;
+  /** Declared usual wash temperature °C — wash-at-30 action only above 30. */
+  washTempC: number;
+  /** Declared food thrown away kg/week — TGTG action only above 0. */
+  foodWasteKgWeek: number;
   oldBulbs: number;
   tgtgBagsWeek: number;
 }
@@ -196,6 +213,8 @@ export interface AppState {
   compensationChoices: Record<string, { providerId: string; included: boolean }>;
   /** Journey state version: 2 = 6-step flow (draft chosen only in What if…). */
   flowVersion: number;
+  /** Habit answers: habitId -> "done" | "todo"; absent = not said yet. */
+  habits: Record<string, "done" | "todo">;
   checkin: Record<string, "done" | "partial" | "no">;
   checkNothing: boolean;
   horizonMonths: 1 | 3;
@@ -240,7 +259,13 @@ export function presetInputs(country: Country): Inputs {
     breadKgWeek: 2.5,
     legumesKgWeek: 0.5,
     foodSpendEurMonth: de ? 590 : 580,
+    carsCount: 1,
     carKm: de ? 11000 : 9000,
+    secondCarKm: 0,
+    rentalCarKm: 0,
+    rentalCarEurYear: 0,
+    carShareThresholdKm: 5000,
+    carShareEurKm: de ? 0.79 : 0,
     carFuel: "petrol",
     carCostEurMonth: 240,
     transitTripKm: 10,
@@ -261,7 +286,7 @@ export function presetInputs(country: Country): Inputs {
     costContinentalEur: 220,
     costIntercontinentalEur: 750,
     hotelNights: 6,
-    hotelStars: 4,
+    hotelStars: 3,
     bagsResidual: 1,
     kgBagResidual: de ? 6 : 5,
     bagsBio: 1,
@@ -292,6 +317,9 @@ export function presetInputs(country: Country): Inputs {
     washCyclesWeek: 4,
     oldBulbs: 4,
     tgtgBagsWeek: 0,
+    indoorTempC: 21,
+    washTempC: 60,
+    foodWasteKgWeek: 0,
   };
 }
 
@@ -313,6 +341,7 @@ export function defaultState(): AppState {
     contributions: {},
     compensationChoices: {},
     flowVersion: 2,
+    habits: {},
     checkin: {},
     checkNothing: false,
     horizonMonths: 3,
@@ -519,9 +548,12 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   // Mobility: car vehicle-km once; transit passenger-km summed.
   const carFactor = CAR_FACTOR[i.carFuel];
   const transitPkm = i.transitTripKm * i.transitDaysYear * i.transitPeople;
+  const ownCarKm = (i.carsCount ?? 1) > 0 ? i.carKm + ((i.carsCount ?? 1) >= 2 ? (i.secondCarKm ?? 0) : 0) : 0;
   by.mobility = {
-    eur: (i.carCostEurMonth + i.transitCostEurMonth) * 12,
-    co2e: i.carKm * carFactor + transitPkm * TRANSIT_FACTOR,
+    eur: (((i.carsCount ?? 1) > 0 ? i.carCostEurMonth : 0) + i.transitCostEurMonth) * 12
+      + (i.rentalCarEurYear ?? 0),
+    // Rental/sharing km at petrol factor 0.19 — declared assumption.
+    co2e: ownCarKm * carFactor + (i.rentalCarKm ?? 0) * 0.19 + transitPkm * TRANSIT_FACTOR,
     waste: 0,
   };
 
@@ -628,7 +660,8 @@ export function referenceCalc(country: Country, people: number, level: Level): C
       "kmIntercontinental", "costNationalEur", "costContinentalEur",
       "costIntercontinentalEur", "kgBagResidual", "kgBagBio", "kgBagGlass",
       "kgBagPlastic", "kgBagPaper", "kgBagMetal", "transitTripKm",
-      "transitDaysYear", "standbyWatts"].includes(k)) {
+      "transitDaysYear", "standbyWatts", "indoorTempC", "washTempC", "carsCount",
+      "carShareThresholdKm", "carShareEurKm"].includes(k)) {
       (scaled as unknown as Record<string, number>)[k] = v * scale;
     }
   }
@@ -727,3 +760,6 @@ export function anchorsFor(country: Country, postcode: string): string[] {
   }
   return out;
 }
+
+/** Migration for saves from before the car-count question: never invent a 2nd car. */
+export const inferCarsCount = (carKm: number): number => (carKm > 0 ? 1 : 0);

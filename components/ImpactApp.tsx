@@ -7,18 +7,18 @@ import { fmt, fmtEur, howSteps, t } from "@/lib/i18n";
 import {
   AppState, CAR_FACTOR, CategoryId, Country, DEVICES, FACTORS, GRID_FACTOR,
   GREEN_TARIFF_FACTOR, HEAT_FACTOR, ITEM_KG, Inputs, Lang, Level, TRANSIT_FACTOR,
-  Triple, anchorsFor, calculate, defaultState, foodFactors, hotelFactorFor,
+  Triple, anchorsFor, calculate, defaultState, foodFactors, hotelFactorFor, inferCarsCount,
   placeForPostcode, presetInputs, referenceCalc, travelPkm, wasteBagKgYear,
 } from "@/lib/model";
 import { deviceContributors } from "@/lib/helper";
 import {
-  ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, actionScore, alreadyDone, buildActions,
+  ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, HABITS, actionScore, alreadyDone, buildActions,
   compensationCostKg, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import {
   STEPS, Step, chooseCompensate, chooseDoIt, compensationLines, draftSummary,
-  includedCompensationLines, migrateDraft, nextCheckpoint, setCompensationChoice,
-  toPromiseCompensations, toggleTry,
+  includedCompensationLines, migrateDraft, nextCheckpoint, pruneInvalidDraft,
+  setCompensationChoice, toPromiseCompensations,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
@@ -64,6 +64,10 @@ function sanitise(parsed: unknown): AppState | null {
       inputs: { ...base.inputs, ...(d.inputs ?? {}) },
       devices: { ...base.devices, ...(d.devices ?? {}) },
     };
+    // Saves from before the car-count question: infer, never invent a 2nd car.
+    if (d.inputs && !("carsCount" in d.inputs)) {
+      merged.inputs.carsCount = inferCarsCount(merged.inputs.carKm ?? 0);
+    }
     if (!["en", "it", "de"].includes(merged.lang)) merged.lang = "en";
     if (!["DE", "IT"].includes(merged.country)) merged.country = "DE";
     // Older exports have no scenario/promise: default them, never break import.
@@ -72,6 +76,7 @@ function sanitise(parsed: unknown): AppState | null {
     if (!merged.compensationChoices || typeof merged.compensationChoices !== "object") merged.compensationChoices = {};
     if (!merged.cantDo || typeof merged.cantDo !== "object") merged.cantDo = {};
     if (!merged.contributions || typeof merged.contributions !== "object") merged.contributions = {};
+    if (!merged.habits || typeof merged.habits !== "object") merged.habits = {};
     const pr = merged.promise as { actions?: unknown; baselineTotal?: unknown; createdAt?: unknown; deadline?: unknown } | null;
     if (!pr || !Array.isArray(pr.actions) || !pr.baselineTotal
       || typeof pr.createdAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pr.createdAt)
@@ -332,6 +337,36 @@ function WhyHelper({ cat }: { cat: CategoryId }) {
   );
 }
 
+/* ---------- habit chips: tri-state, absent = not said ---------- */
+function HabitChips({ section }: { section: CategoryId }) {
+  const { state, T, patch } = useContext(Ctx)!;
+  const habits = HABITS.filter((h) => h.section === section);
+  if (!habits.length) return null;
+  const answer = (id: string, v: "done" | "todo") => patch((st) => {
+    st.habits = { ...(st.habits ?? {}) };
+    if (st.habits[id] === v) delete st.habits[id]; else st.habits[id] = v;
+    return pruneInvalidDraft(st);
+  });
+  return (
+    <div style={{ borderTop: "1px dashed var(--line)", paddingTop: 8, marginTop: 8 }}>
+      <b className="small">{T("habitsTitle")}</b>
+      {habits.map((h) => (
+        <div className="field" key={h.id}>
+          <label>{T(`habit_${h.id}`)}</label>
+          <div className="seg">
+            <button type="button" aria-pressed={state.habits?.[h.id] === "done"}
+              className={state.habits?.[h.id] === "done" ? "on" : ""}
+              onClick={() => answer(h.id, "done")}>✓ {T("alreadyDo")}</button>
+            <button type="button" aria-pressed={state.habits?.[h.id] === "todo"}
+              className={state.habits?.[h.id] === "todo" ? "on" : ""}
+              onClick={() => answer(h.id, "todo")}>{T("notYet")}</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /* ---------- action card: choosing happens ONLY in What if… ---------- */
 function ActionCard({ a, rank, variant = "report" }: {
   a: CoachAction; rank?: number; variant?: "report" | "whatif";
@@ -339,23 +374,40 @@ function ActionCard({ a, rank, variant = "report" }: {
   const { state, T, lang, patch, goTab } = useContext(Ctx)!;
   const today = new Date().toISOString().slice(0, 10);
   const isComp = !!state.cantDo[a.id];
-  const inScenario = state.scenarioSelected.includes(a.id);
   const chosen = state.promise
     ? state.promise.actions.some((x) => x.id === a.id)
     : state.planSelected.includes(a.id);
   const titleKey = a.id.startsWith("swap-") ? `swap_${a.id.slice(5)}` : `act_${a.id}`;
-  const how = howSteps(lang, a.id);
+  const how = howSteps(lang, a.id, state.country);
+  const title = a.id === "hotel3" ? `Hotel ${String(a.derivation.stars)}★ → 3★` : T(titleKey);
   return (
     <div className={`action${chosen ? " chosen" : ""}${isComp ? " compensate" : ""}`}>
-      <h4>{rank ? `${rank}. ` : ""}{T(titleKey)}{" "}
+      <h4>{rank ? `${rank}. ` : ""}{title}{" "}
         <span className="chip" style={{ background: "var(--paper2)" }}>{T("effort" + a.effort[0].toUpperCase() + a.effort.slice(1))}</span>
         {chosen && <span className="chip role-reduce">{T("doingIt")}</span>}
         {isComp && <span className="chip role-compensate">{T("compensateIt")}</span>}
       </h4>
+      {a.habitId && !state.habits?.[a.habitId] ? (
+        <div>
+          <p className="small"><b>{T("doYouAlready")}</b> {T(`habit_${a.habitId}`)}</p>
+          <div className="row">
+            <button className="btn small olive" onClick={() => patch((st) => {
+              st.habits = { ...(st.habits ?? {}), [a.habitId!]: "done" };
+              return pruneInvalidDraft(st);
+            })}>✓ {T("alreadyDo")}</button>
+            <button className="btn small ghost" onClick={() => patch((st) => {
+              st.habits = { ...(st.habits ?? {}), [a.habitId!]: "todo" };
+              return pruneInvalidDraft(st);
+            })}>{T("notYet")}</button>
+          </div>
+          <p className="small muted">{T("updatesScan")}</p>
+        </div>
+      ) : (
+      <>
       <div className="effect-chips">
-        <span>{a.effect.eur < -1 ? `−${fmtEur(lang, Math.abs(a.effect.eur))}${T("perYear")}` : `€ — ${T("notModelled")}`}</span>
-        <span>{a.effect.co2e < -1 ? `−${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e${T("perYear")}` : `CO₂e — ${T("notModelled")}`}</span>
-        <span>{a.effect.waste < -1 ? `−${fmt(lang, Math.abs(a.effect.waste))} kg${T("perYear")}` : `kg — ${T("notModelled")}`}</span>
+        <span>{Math.abs(a.effect.eur) > 1 ? `${a.effect.eur < 0 ? "−" : "+"}${fmtEur(lang, Math.abs(a.effect.eur))}${T("perYear")}` : `€ — ${T("notModelled")}`}</span>
+        <span>{Math.abs(a.effect.co2e) > 1 ? `${a.effect.co2e < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e${T("perYear")}` : `CO₂e — ${T("notModelled")}`}</span>
+        <span>{Math.abs(a.effect.waste) > 1 ? `${a.effect.waste < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.waste))} kg${T("perYear")}` : `kg — ${T("notModelled")}`}</span>
       </div>
       {a.id === "beef" && (
         <p className="small muted">
@@ -381,18 +433,14 @@ function ActionCard({ a, rank, variant = "report" }: {
             </button>
             <button className={`btn small ${isComp ? "" : "ghost"}`} aria-pressed={isComp}
               onClick={() => patch((s) => chooseCompensate(s, a, today))}>
-              {T("compensateIt")}
+              {T("compensateIt")}{isComp ? " ✓" : ""}
             </button>
-            {!chosen && !isComp && (
-              <button className="btn small ghost" aria-pressed={inScenario}
-                onClick={() => patch((s) => toggleTry(s, a.id))}>
-                {inScenario ? T("removeScenario") : T("tryScenario")}
-              </button>
-            )}
           </div>
           <p className="small muted" style={{ marginBottom: 0 }}>{T("compensateSub")}</p>
           {isComp && <p className="info" style={{ marginBottom: 0 }}>🤝 {T("compensateMarked")}</p>}
         </>
+      )}
+      </>
       )}
     </div>
   );
@@ -558,7 +606,10 @@ export default function ImpactApp() {
   };
   const patch = (fn: (s: AppState) => AppState) => update(fn(JSON.parse(JSON.stringify(state)) as AppState));
   const setInput = <K extends keyof Inputs>(key: K, value: Inputs[K]) =>
-    patch((s) => { s.inputs[key] = value; s.touched[key as string] = true; return s; });
+    patch((s) => {
+      s.inputs[key] = value; s.touched[key as string] = true;
+      return pruneInvalidDraft(s);
+    });
 
   const calc = useMemo(() => calculate(state.country, state.inputs, state.devices), [state]);
   const benchmark = useMemo(
@@ -781,9 +832,12 @@ export default function ImpactApp() {
                 <button className={i.greenTariff ? "on" : ""} onClick={() => setInput("greenTariff", true)}>✓</button>
               </div>
             </div>
+            <Field id="indoorTempC" label={T("indoorTemp")} unit="°C" step={0.5} />
             <Field id="standbyWatts" label={T("standbyLabel")} unit="W" step={5} />
             <Field id="washCyclesWeek" label={T("washCycles")} unit={T("unitPerWeek")} />
+            <Field id="washTempC" label={T("washTemp")} unit="°C" step={10} />
             <Field id="oldBulbs" label={T("oldBulbs")} unit="" />
+            <HabitChips section="home" />
           </Section>
 
           <Section id="food" title={T("secFood")} cat="food">
@@ -797,15 +851,42 @@ export default function ImpactApp() {
             <Field id="breadKgWeek" label={T("bread")} unit={`kg${T("unitPerWeek")}`} step={0.5} />
             <Field id="legumesKgWeek" label={T("legumes")} unit={`kg${T("unitPerWeek")}`} step={0.1} />
             <Field id="foodSpendEurMonth" label={T("foodSpend")} unit={`€${T("unitPerMonth")}`} step={10} />
+            <Field id="foodWasteKgWeek" label={T("foodWaste")} unit={`kg${T("unitPerWeek")}`} step={0.5} />
+            <HabitChips section="food" />
           </Section>
 
           <Section id="mobility" title={T("secMobility")} cat="mobility">
-            <Select id="carFuel" label={T("carFuel")} options={[
-              ["petrol", T("fuelPetrol")], ["diesel", T("fuelDiesel")], ["hybrid", T("fuelHybrid")], ["electric", T("fuelElectric")],
-            ]} />
-            <Field id="carKm" label={T("carKm")} unit={`km${T("unitPerYear")}`} step={500} />
-            <Field id="carCostEurMonth" label={T("carCost")} unit={`€${T("unitPerMonth")}`} step={10} />
-            {i.carKm > 0 && i.carCostEurMonth === 0 && <div className="warn">⚠ {T("carWarn")}</div>}
+            <div className="field">
+              <label>{T("carsCount")}</label>
+              <div className="seg">
+                {([[0, T("cars0")], [1, T("cars1")], [2, T("cars2")]] as const).map(([v, label]) => (
+                  <button key={v} type="button" aria-pressed={(i.carsCount ?? 1) === v}
+                    className={(i.carsCount ?? 1) === v ? "on" : ""}
+                    onClick={() => setInput("carsCount", v)}>{label}</button>
+                ))}
+              </div>
+            </div>
+            {(i.carsCount ?? 1) === 0 ? (
+              <>
+                <p className="info">✓ {T("alreadyCar")}</p>
+                <Field id="rentalCarKm" label={T("rentalCarKm")} unit={`km${T("unitPerYear")}`} step={100} />
+                <Field id="rentalCarEurYear" label={T("rentalCarEur")} unit={`€${T("unitPerYear")}`} step={50} />
+              </>
+            ) : (
+              <>
+                <Select id="carFuel" label={T("carFuel")} options={[
+                  ["petrol", T("fuelPetrol")], ["diesel", T("fuelDiesel")], ["hybrid", T("fuelHybrid")], ["electric", T("fuelElectric")],
+                ]} />
+                <Field id="carKm" label={T("carKm")} unit={`km${T("unitPerYear")}`} step={500} />
+                {(i.carsCount ?? 1) >= 2 && (
+                  <Field id="secondCarKm" label={T("secondCarKm")} unit={`km${T("unitPerYear")}`} step={500} />
+                )}
+                <Field id="carCostEurMonth" label={T("carCost")} unit={`€${T("unitPerMonth")}`} step={10} />
+                {i.carKm > 0 && i.carCostEurMonth === 0 && <div className="warn">⚠ {T("carWarn")}</div>}
+                <Field id="carShareThresholdKm" label={T("carShareThreshold")} unit={`km${T("unitPerYear")}`} step={500} />
+                <Field id="carShareEurKm" label={T("carShareTariff")} unit="€/km" step={0.1} />
+              </>
+            )}
             <h4>{T("transitTitle")}</h4>
             <Field id="transitTripKm" label={T("transitTrip")} unit="km" step={2} />
             <Field id="transitDaysYear" label={T("transitDays")} unit="" step={5} />
@@ -833,7 +914,16 @@ export default function ImpactApp() {
               </div>
             ))}
             <Field id="hotelNights" label={T("hotelNights")} unit="" />
-            <Field id="hotelStars" label={T("hotelStars")} unit="★" />
+            <div className="field">
+              <label>{T("hotelStars")}</label>
+              <div className="seg">
+                {([[0, T("hotelApt")], [2, "2★"], [3, "3★"], [4, "4★"], [5, "5★"]] as const).map(([v, label]) => (
+                  <button key={v} type="button" aria-pressed={i.hotelStars === v}
+                    className={i.hotelStars === v ? "on" : ""}
+                    onClick={() => setInput("hotelStars", v)}>{label}</button>
+                ))}
+              </div>
+            </div>
           </Section>
 
           <Section id="waste" title={T("secWaste")} cat="waste">
@@ -854,6 +944,7 @@ export default function ImpactApp() {
             ))}
             <Field id="wasteFeeEurMonth" label={T("wasteFee")} unit={`€${T("unitPerMonth")}`} step={5} />
             <Field id="pfandEurMonth" label={T("pfand")} unit={`€${T("unitPerMonth")}`} step={1} />
+            <HabitChips section="waste" />
           </Section>
 
           <Section id="devices" title={T("secDevices")} cat="devices">
@@ -909,6 +1000,7 @@ export default function ImpactApp() {
             <Field id="petsKgYear" label={T("petsKg")} unit={`kg${T("unitPerYear")}`} step={1} />
             <Field id="secondHomeEurMonth" label={T("secondHomeSpend")} unit={`€${T("unitPerMonth")}`} step={10} />
             <Field id="secondHomeKwh" label={T("secondHomeKwh")} unit={`kWh${T("unitPerYear")}`} step={100} />
+            <HabitChips section="purchases" />
           </Section>
 
           <Section id="work" title={T("secWork")} cat="work">
@@ -928,6 +1020,9 @@ export default function ImpactApp() {
             </p>
           </div>
 
+          {HABITS.filter((h) => !state.habits?.[h.id]).length > 0 && (
+            <p className="info">💡 {HABITS.filter((h) => !state.habits?.[h.id]).length} {T("habitsInvite")}</p>
+          )}
           <button className="btn" onClick={() => { goTab("report"); window.scrollTo(0, 0); }}>{T("seeResults")}</button>
         </>
       )}
@@ -1032,10 +1127,12 @@ export default function ImpactApp() {
                   </summary>
                   <div className="sec-body">
                     {alreadyDone(state).filter((d) =>
+                      (d.startsWith("habit:") && HABITS.find((h) => h.id === d.slice(6))?.section === cat) ||
                       (cat === "travel" && ["hotel3", "noHotel", "alreadyTrain"].includes(d)) ||
                       (cat === "food" && d === "beef0") || (cat === "mobility" && d === "car0") ||
+                      (cat === "home" && ["thermo20", "wash30done", "ledDone", "standbyDone"].includes(d)) ||
                       (cat === "devices" && d === "phone5")).map((d) => (
-                      <p key={d} className="info">✓ {T(ALREADY_DONE_KEYS[d] ?? d)}</p>
+                      <p key={d} className="info">✓ {d.startsWith("habit:") ? `${T("alreadyDoneShort")}: ${T(`habit_${d.slice(6)}`)}` : T(ALREADY_DONE_KEYS[d] ?? d)}</p>
                     ))}
                     <WhyHelper cat={cat} />
                     <h4>🌱 {T("coachReduce")}</h4>
@@ -1233,7 +1330,7 @@ export default function ImpactApp() {
           </div>
           {allActions.map((a) => <ActionCard key={a.id} a={a} variant="whatif" />)}
           {alreadyDone(state).map((d) => (
-            <p key={d} className="info">✓ {T(ALREADY_DONE_KEYS[d] ?? d)}</p>
+            <p key={d} className="info">✓ {d.startsWith("habit:") ? `${T("alreadyDoneShort")}: ${T(`habit_${d.slice(6)}`)}` : T(ALREADY_DONE_KEYS[d] ?? d)}</p>
           ))}
           <div className="nextbar">
             <span><b>{summary.doIt}</b> {T("draftSummaryDo")} · <b>{summary.compensate}</b> {T("draftSummaryComp")}</span>

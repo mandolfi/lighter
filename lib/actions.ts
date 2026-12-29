@@ -1,6 +1,7 @@
 import {
-  AppState, CategoryId, DEVICES, Inputs, Triple, beefSavingKgYear,
-  calculate, foodFactors, placeForPostcode, zeroTriple,
+  AppState, CAR_FACTOR, CategoryId, DEVICES, GRID_FACTOR, GREEN_TARIFF_FACTOR,
+  HEAT_FACTOR, Inputs, Triple, beefSavingKgYear, calculate, foodFactors,
+  hotelFactorFor, placeForPostcode, zeroTriple,
 } from "./model";
 
 export interface CoachAction {
@@ -13,11 +14,38 @@ export interface CoachAction {
   altGroup?: string;
   enabler: { name: string; url: string };
   derivation: Record<string, number | string>;
+  /** Habit question gating this action, if behavioural (see HABITS). */
+  habitId?: string;
   apply: (s: AppState) => AppState;
 }
 
+export interface HabitDef { id: string; section: CategoryId }
+/** "What do you already do?" — tri-state: done / todo / absent = not said. */
+export const HABITS: HabitDef[] = [
+  { id: "thermoLow", section: "home" },
+  { id: "nightSetback", section: "home" },
+  { id: "standbyOff", section: "home" },
+  { id: "wash30eco", section: "home" },
+  { id: "ledEverywhere", section: "home" },
+  { id: "foodWasteLow", section: "food" },
+  { id: "compostPfand", section: "waste" },
+  { id: "repairUsed", section: "purchases" },
+];
+/** Every behavioural action -> habit question; the rest derive from scan inputs. */
+export const ACTION_HABITS: Record<string, string> = {
+  thermo: "thermoLow", night: "nightSetback", standby: "standbyOff",
+  wash30: "wash30eco", led: "ledEverywhere", tgtg: "foodWasteLow",
+  residualBag: "compostPfand", buyLess: "repairUsed", repair: "repairUsed",
+};
+/** Actions whose precondition derives directly from declared scan inputs. */
+export const ACTION_DERIVED = [
+  "beef", "carShift", "carShare", "hotel3", "freq", "flightTrain", "phonePlus",
+];
+
 const clone = (s: AppState): AppState => JSON.parse(JSON.stringify(s)) as AppState;
-const neg = (eur: number, co2e: number, waste: number): Triple => ({ eur: -eur, co2e: -co2e, waste: -waste });
+const neg = (eur: number, co2e: number, waste: number): Triple => ({
+  eur: eur === 0 ? 0 : -eur, co2e: co2e === 0 ? 0 : -co2e, waste: waste === 0 ? 0 : -waste,
+});
 
 export interface SwapOption {
   id: string;
@@ -60,22 +88,28 @@ const TRAIN_PKM = 0.03546;
 export function buildActions(state: AppState): CoachAction[] {
   const i = state.inputs;
   const out: CoachAction[] = [];
-  const gridFactor = state.country === "DE" ? 0.353 : 0.1926;
-  const heatFactor = { gas: 0.201, oil: 0.266, heatpump: 0.11, district: 0.18, wood: 0 }[i.heatingFuel];
+  const gridFactor = i.greenTariff ? GREEN_TARIFF_FACTOR : GRID_FACTOR[state.country];
+  const heatFactor = HEAT_FACTOR[i.heatingFuel];
   const push = (a: CoachAction) => {
-    if (Math.abs(a.effect.eur) > 1 || Math.abs(a.effect.co2e) > 1 || Math.abs(a.effect.waste) > 1) out.push(a);
+    const habitId = ACTION_HABITS[a.id];
+    if (habitId && state.habits?.[habitId] === "done") return; // already done: no fake saving
+    if (Math.abs(a.effect.eur) > 1 || Math.abs(a.effect.co2e) > 1 || Math.abs(a.effect.waste) > 1) {
+      out.push(habitId ? { ...a, habitId } : a);
+    }
   };
 
   /* Home — concrete, never abstract % scenarios */
-  if (i.heatingKwh > 0) {
+  if (i.heatingKwh > 0 && (i.indoorTempC ?? 21) > 20) {
     const savedKwh = i.heatingKwh * 0.06; // ~6%/°C UBA/Verbraucherzentrale
     push({
       id: "thermo", category: "home", effort: "easy",
       effect: neg(savedKwh * i.heatingEurPerKwh, savedKwh * heatFactor, 0),
       enabler: { name: "Verbraucherzentrale Energieberatung", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { kwh: Math.round(savedKwh) },
-      apply: (s) => { const n = clone(s); n.inputs.heatingKwh = Math.round(n.inputs.heatingKwh * 0.94); return n; },
+      apply: (s) => { const n = clone(s); n.inputs.heatingKwh = Math.round(n.inputs.heatingKwh * 0.94); n.inputs.indoorTempC = Math.max(20, (n.inputs.indoorTempC ?? 21) - 1); return n; },
     });
+  }
+  if (i.heatingKwh > 0) {
     const nightKwh = i.heatingKwh * 0.94 * 0.05; // sequential on remainder, no double count
     push({
       id: "night", category: "home", effort: "easy",
@@ -86,8 +120,8 @@ export function buildActions(state: AppState): CoachAction[] {
     });
   }
   const netElec = Math.max(0, i.electricityKwh - i.solarKwh);
-  if (netElec > 0 && i.standbyWatts > 0) {
-    const kwh = (i.standbyWatts / 1000) * 16 * 365;
+  if (netElec > 0 && i.standbyWatts > 5) {
+    const kwh = Math.min(netElec, ((i.standbyWatts - 5) / 1000) * 16 * 365);
     push({
       id: "standby", category: "home", effort: "easy",
       effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
@@ -96,18 +130,19 @@ export function buildActions(state: AppState): CoachAction[] {
       apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.standbyWatts = 5; return n; },
     });
   }
-  if (netElec > 0 && i.washCyclesWeek > 0) {
-    const kwh = 0.74 * i.washCyclesWeek * 52; // 60°C→30°C delta, UBA/Bonn
+  if (netElec > 0 && i.washCyclesWeek > 0 && (i.washTempC ?? 60) > 30) {
+    // 0.74 kWh/cycle is the 60°C→30°C delta (UBA/Bonn); scale by declared delta.
+    const kwh = Math.min(netElec, 0.74 * ((i.washTempC ?? 60) - 30) / 30 * i.washCyclesWeek * 52);
     push({
       id: "wash30", category: "home", effort: "easy",
       effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
       enabler: { name: "UBA — Waschen", url: "https://www.umweltbundesamt.de/" },
-      derivation: { cycles: i.washCyclesWeek, kwh: Math.round(kwh) },
-      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); return n; },
+      derivation: { cycles: i.washCyclesWeek, fromTemp: i.washTempC ?? 60, kwh: Math.round(kwh) },
+      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.washTempC = 30; return n; },
     });
   }
   if (netElec > 0 && i.oldBulbs > 0) {
-    const kwh = i.oldBulbs * 3 * 365 * 0.052;
+    const kwh = Math.min(netElec, i.oldBulbs * 3 * 365 * 0.052);
     push({
       id: "led", category: "home", effort: "easy",
       effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
@@ -129,9 +164,9 @@ export function buildActions(state: AppState): CoachAction[] {
       apply: (s) => { const n = clone(s); n.inputs.beefKgWeek = Math.max(0, n.inputs.beefKgWeek - cut); n.inputs.legumesKgWeek += cut; return n; },
     });
   }
-  // Too Good To Go enabling action: 1 bag/week default scenario
-  {
-    const bags = Math.max(1, i.tgtgBagsWeek || 1);
+  // Too Good To Go: only with declared food waste; bag capped by that waste.
+  if ((i.foodWasteKgWeek ?? 0) > 0) {
+    const bags = Math.min(1, i.foodWasteKgWeek);
     push({
       id: "tgtg", category: "food", effort: "easy",
       effect: neg(bags * 52 * (12 - 4), bags * 52 * 2.7, 0),
@@ -141,16 +176,51 @@ export function buildActions(state: AppState): CoachAction[] {
     });
   }
 
-  /* Mobility */
-  if (i.carKm > 0) {
-    const shift = Math.min(2000, i.carKm);
-    const carFactor = { petrol: 0.19, diesel: 0.17, hybrid: 0.12, electric: 0.06 }[i.carFuel];
+  /* Mobility — car actions only with a declared car (no-car households). */
+  const cars = i.carsCount ?? 1;
+  const ownKm = cars > 0 ? i.carKm + (cars >= 2 ? (i.secondCarKm ?? 0) : 0) : 0;
+  if (cars >= 1 && ownKm > 0) {
+    const shift = Math.min(2000, ownKm);
+    const carFactor = CAR_FACTOR[i.carFuel];
     push({
       id: "carShift", category: "mobility", effort: "medium",
       effect: neg(0, shift * (carFactor - TRAIN_PKM), 0),
       enabler: { name: state.country === "DE" ? "Deutschlandticket / DB" : "Trenitalia", url: state.country === "DE" ? "https://www.bahn.de/" : "https://www.trenitalia.com/" },
       derivation: { km: shift },
       apply: (s) => { const n = clone(s); n.inputs.carKm = Math.max(0, n.inputs.carKm - shift); return n; },
+    });
+  }
+
+  if ((cars >= 2) || (cars === 1 && ownKm > 0 && ownKm < (i.carShareThresholdKm ?? 5000))) {
+    const sharedKm = cars >= 2 ? (i.secondCarKm ?? 0) : ownKm;
+    // € only from declared fixed costs vs editable tariff; CO2e not modelled
+    // (same km driven; embodied car saving has no solid factor here).
+    const fixedSaved = cars > 0 ? (i.carCostEurMonth * 12) / cars : 0;
+    const tariff = i.carShareEurKm ?? 0;
+    const eurSaving = tariff > 0 ? fixedSaved - sharedKm * tariff : 0;
+    out.push({
+      id: "carShare", category: "mobility", effort: "medium",
+      effect: neg(eurSaving, 0, 0),
+      enabler: state.country === "DE"
+        ? { name: "MILES Carsharing", url: "https://miles-mobility.com/" }
+        : { name: "Enjoy (Enilive)", url: "https://enjoy.eni.com/" },
+      derivation: {
+        cars, km: sharedKm, threshold: i.carShareThresholdKm ?? 5000,
+        fixedSaved: Math.round(fixedSaved), tariff,
+      },
+      apply: (st) => {
+        const n = clone(st);
+        if ((n.inputs.carsCount ?? 1) >= 2) {
+          n.inputs.rentalCarKm = (n.inputs.rentalCarKm ?? 0) + (n.inputs.secondCarKm ?? 0);
+          n.inputs.secondCarKm = 0;
+          n.inputs.carsCount = 1;
+        } else {
+          n.inputs.rentalCarKm = (n.inputs.rentalCarKm ?? 0) + n.inputs.carKm;
+          n.inputs.carKm = 0;
+          n.inputs.carsCount = 0;
+        }
+        return n;
+      },
     });
   }
 
@@ -218,7 +288,7 @@ export function buildActions(state: AppState): CoachAction[] {
   }
   if (i.hotelStars > 3 && i.hotelNights > 0) {
     const eurSaving = i.hotelNights * (160 - 110);
-    const co2Saving = state.country === "DE" ? i.hotelNights * (17.3 - 10.8) : 0;
+    const co2Saving = i.hotelNights * (hotelFactorFor(state.country, i.hotelStars) - hotelFactorFor(state.country, 3));
     push({
       id: "hotel3", category: "travel", effort: "easy",
       effect: neg(eurSaving, co2Saving, 0),
@@ -305,9 +375,14 @@ export function alreadyDone(state: AppState): string[] {
   if (i.hotelNights === 0) out.push("noHotel");
   if (!swapSource(i)) out.push("alreadyTrain");
   if (i.beefKgWeek === 0) out.push("beef0");
-  if (i.carKm === 0) out.push("car0");
+  if ((i.carsCount ?? 1) === 0) out.push("car0");
   const phone = state.devices["phone"];
   if (phone?.owned && phone.replaceYears >= 5) out.push("phone5");
+  if (i.heatingKwh > 0 && (i.indoorTempC ?? 21) <= 20) out.push("thermo20");
+  if (i.washCyclesWeek > 0 && (i.washTempC ?? 60) <= 30) out.push("wash30done");
+  if (i.oldBulbs === 0) out.push("ledDone");
+  if (i.standbyWatts <= 5) out.push("standbyDone");
+  for (const h of HABITS) if (state.habits?.[h.id] === "done") out.push(`habit:${h.id}`);
   return out;
 }
 
@@ -447,4 +522,8 @@ export const ALREADY_DONE_KEYS: Record<string, string> = {
   beef0: "alreadyBeef",
   car0: "alreadyCar",
   phone5: "alreadyPhone",
+  thermo20: "alreadyThermo",
+  wash30done: "alreadyWash",
+  ledDone: "alreadyLed",
+  standbyDone: "alreadyStandby",
 };

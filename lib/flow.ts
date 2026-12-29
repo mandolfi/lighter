@@ -181,6 +181,23 @@ export function draftSummary(state: AppState): DraftSummary {
 }
 
 /**
+ * Remove draft/scenario/compensation choices whose action no longer exists
+ * after a scan change (e.g. hotel now 3 stars, car sold). A declared promise
+ * is history and is never rewritten here.
+ */
+export function pruneInvalidDraft(state: AppState): AppState {
+  const s = clone(state);
+  const valid = new Set(buildActions(s).map((a) => a.id));
+  s.planSelected = s.planSelected.filter((id) => valid.has(id));
+  s.scenarioSelected = s.scenarioSelected.filter((id) => valid.has(id));
+  for (const id of Object.keys(s.cantDo)) if (!valid.has(id)) delete s.cantDo[id];
+  for (const key of Object.keys(s.compensationChoices ?? {})) {
+    if (!valid.has(key.split(":")[0])) delete s.compensationChoices[key];
+  }
+  return s;
+}
+
+/**
  * Migrate pre-flow state (flowVersion < 2) once, losing nothing:
  * active scenario → draft "I'll do it", legacy contributions → compensation
  * choices in Other levers, declared promise untouched (review + checkpoints).
@@ -188,7 +205,7 @@ export function draftSummary(state: AppState): DraftSummary {
 export function migrateDraft(state: AppState): AppState {
   const s = clone(state);
   if (!s.compensationChoices) s.compensationChoices = {};
-  if ((s.flowVersion ?? 1) >= 2) return s;
+  if ((s.flowVersion ?? 1) >= 2) return pruneInvalidDraft(s);
   const valid = new Set(buildActions(s).map((a) => a.id));
   if (!s.promise) {
     s.planSelected = [...new Set([
@@ -208,7 +225,7 @@ export function migrateDraft(state: AppState): AppState {
     }
   }
   s.flowVersion = 2;
-  return s;
+  return pruneInvalidDraft(s);
 }
 
 /** Next quarterly checkpoint date (or final), null when all are past. */
