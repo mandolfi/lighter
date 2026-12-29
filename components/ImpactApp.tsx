@@ -13,7 +13,7 @@ import {
 import { deviceContributors } from "@/lib/helper";
 import {
   ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, HABITS, actionScore, alreadyDone, buildActions,
-  compensationCostKg, marginalEffects, planSums, simulatedByCategory, topMoves,
+  compensationCostKg, leaveOneOutMarginal, marginalEffects, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import {
   STEPS, Step, addFreeCompensation, chooseCompensate, commitScenario, compensationLines,
@@ -474,9 +474,10 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
   const titleKey = a.id.startsWith("swap-") ? `swap_${a.id.slice(5)}` : `act_${a.id}`;
   const how = howSteps(lang, a.id, state.country);
   const title = titleOverride ?? (a.id === "hotel3" ? `Hotel ${String(a.derivation.stars)}★ → 3★` : T(titleKey));
-  // Sequential marginal: what this move adds given the others already tried.
+  // Card marginal = leave-one-out: exactly how much the total moves when
+  // this move is toggled in the current scenario (final-state recalculation).
   const scenarioIdsAll = scenarioActionIds(state);
-  const marginal = inScenario ? marginalEffects(state, scenarioIdsAll).get(a.id) : undefined;
+  const marginal = inScenario ? leaveOneOutMarginal(state, scenarioIdsAll, a.id) : undefined;
   const marginalDiffers = marginal != null && scenarioIdsAll.length > 1 &&
     (Math.abs(marginal.co2e - a.effect.co2e) > 1 || Math.abs(marginal.waste - a.effect.waste) > 1);
   const fillT = (key: string, vals: Record<string, string>) =>

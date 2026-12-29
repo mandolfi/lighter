@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildActions, marginalEffects, planSums, simulatedByCategory, simulatedState,
+  buildActions, leaveOneOutMarginal, marginalEffects, planSums, simulatedByCategory, simulatedState,
 } from "@/lib/actions";
 import { commitScenario, pruneInvalidDraft, scenarioActionIds, setTrainTrips, toggleTry } from "@/lib/flow";
 import { calculate, defaultState } from "@/lib/model";
@@ -88,6 +88,15 @@ describe("train variants share one perimeter (Marco 2026-12-29)", () => {
     expect(marginalEffects(s, ["flightTrain", "freq"]).get("flightTrain")!.co2e)
       .toBeCloseTo(mSame.get("flightTrain")!.co2e, 9);
     expect(planSums(s, ["swap-near800", "freq"]).co2e).toBeCloseTo(planSums(s, ["freq", "swap-near800"]).co2e, 9);
+    // Card marginal (leave-one-out) = exact toggle delta for BOTH moves:
+    // train −1,581; frequency −85 (612 alone, but conversion then covers
+    // the half trip frequency would have removed: 2,193 − 2,108 = 85).
+    expect(leaveOneOutMarginal(s, ["freq", "flightTrain"], "flightTrain").co2e)
+      .toBeCloseTo(mSame.get("flightTrain")!.co2e, 9);
+    expect(leaveOneOutMarginal(s, ["freq", "flightTrain"], "freq").co2e)
+      .toBeCloseTo(-85.104, 2);
+    expect(leaveOneOutMarginal(s, ["freq", "swap-near800"], "freq").co2e)
+      .toBeCloseTo(-56.736, 2);
     // Train marginal = exact delta of toggling it in the current scenario.
     const withFreq = { ...marco(), scenarioSelected: ["freq", "flightTrain"] };
     const off = toggleTry(withFreq, "flightTrain");

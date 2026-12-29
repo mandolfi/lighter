@@ -556,6 +556,21 @@ export function marginalEffects(
   return out;
 }
 
+/**
+ * Leave-one-out marginal for the card: exactly how much the scenario total
+ * moves when this move is toggled in the current scenario (final-state
+ * recalculation with and without it). Distinct from the sequential
+ * marginals above, which attribute the total step by step in canonical
+ * order and sum to it (promise snapshots use those).
+ */
+export function leaveOneOutMarginal(
+  state: AppState, selectedIds: string[], actionId: string,
+): Triple {
+  const withIt = planSums(state, selectedIds);
+  const without = planSums(state, selectedIds.filter((id) => id !== actionId));
+  return { co2e: withIt.co2e - without.co2e, waste: withIt.waste - without.waste };
+}
+
 /** Scenario delta vs baseline, from the final recalculated state. */
 export function planSums(state: AppState, selectedIds: string[]): Triple {
   const base = calcOf(state).total;
