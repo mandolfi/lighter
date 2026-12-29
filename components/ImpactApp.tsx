@@ -16,9 +16,9 @@ import {
   compensationCostKg, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import {
-  STEPS, Step, chooseCompensate, chooseDoIt, compensationLines, draftSummary,
+  STEPS, Step, chooseCompensate, commitScenario, compensationLines, draftSummary,
   includedCompensationLines, migrateDraft, nextCheckpoint, pruneInvalidDraft,
-  setCompensationChoice, toPromiseCompensations,
+  setCompensationChoice, toPromiseCompensations, toggleTry,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
@@ -374,6 +374,7 @@ function ActionCard({ a, rank, variant = "report" }: {
   const { state, T, lang, patch, goTab } = useContext(Ctx)!;
   const today = new Date().toISOString().slice(0, 10);
   const isComp = !!state.cantDo[a.id];
+  const inScenario = state.scenarioSelected.includes(a.id) && !isComp;
   const chosen = state.promise
     ? state.promise.actions.some((x) => x.id === a.id)
     : state.planSelected.includes(a.id);
@@ -384,7 +385,7 @@ function ActionCard({ a, rank, variant = "report" }: {
     <div className={`action${chosen ? " chosen" : ""}${isComp ? " compensate" : ""}`}>
       <h4>{rank ? `${rank}. ` : ""}{title}{" "}
         <span className="chip" style={{ background: "var(--paper2)" }}>{T("effort" + a.effort[0].toUpperCase() + a.effort.slice(1))}</span>
-        {chosen && <span className="chip role-reduce">{T("doingIt")}</span>}
+        {chosen && <span className="chip role-reduce">{T("inPromise")}</span>}
         {isComp && <span className="chip role-compensate">{T("compensateIt")}</span>}
       </h4>
       {a.habitId && !state.habits?.[a.habitId] ? (
@@ -426,17 +427,17 @@ function ActionCard({ a, rank, variant = "report" }: {
         </div>
       ) : (
         <>
-          <div className="row">
-            <button className={`btn small ${chosen ? "" : "olive"}`} aria-pressed={chosen}
-              onClick={() => patch((s) => chooseDoIt(s, a, today))}>
-              {chosen ? T("doingIt") : T("doIt")}
+          <div className="row" style={{ alignItems: "center" }}>
+            <button className={`btn small ${inScenario ? "" : "olive"}`} aria-pressed={inScenario}
+              onClick={() => patch((s) => toggleTry(s, a.id))}>
+              {inScenario ? T("removeScenario") : T("tryScenario")}
             </button>
-            <button className={`btn small ${isComp ? "" : "ghost"}`} aria-pressed={isComp}
+            <button className="btn small ghost" aria-pressed={isComp}
+              style={{ fontSize: 13, padding: "4px 10px" }}
               onClick={() => patch((s) => chooseCompensate(s, a, today))}>
-              {T("compensateIt")}{isComp ? " ✓" : ""}
+              {isComp ? `${T("compensateIt")} ✓` : T("cantCompensate")}
             </button>
           </div>
-          <p className="small muted" style={{ marginBottom: 0 }}>{T("compensateSub")}</p>
           {isComp && <p className="info" style={{ marginBottom: 0 }}>🤝 {T("compensateMarked")}</p>}
         </>
       )}
@@ -458,6 +459,32 @@ const stateOf = (mine: Triple, benchmark: Triple) => {
 
 
 
+/* ---------- absolute totals: now -> scenario/promise, saving, reference ---------- */
+function AbsSummary({ now, next, reference, nowLabel, nextLabel }: {
+  now: Triple; next: Triple; reference: Triple; nowLabel: string; nextLabel: string;
+}) {
+  const { T, lang } = useContext(Ctx)!;
+  const rows: Array<[Register, string]> = [["eur", "€"], ["co2e", "kg CO₂e"], ["waste", "kg"]];
+  const val = (r: Register, v: number) => (r === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} ${r === "co2e" ? "kg CO₂e" : "kg"}`);
+  return (
+    <div className="abs-summary">
+      {rows.map(([r]) => {
+        const saving = now[r] - next[r];
+        const pct = now[r] > 0 ? Math.round((saving / now[r]) * 100) : 0;
+        return (
+          <div key={r} className="abs-row">
+            <span>{nowLabel} <b>{val(r, now[r])}</b> → {nextLabel} <b>{val(r, next[r])}</b>
+              <span className="muted"> · {T("seriesRef")} {val(r, reference[r])}{T("perYear")}</span></span>
+            <b className={saving > 0 ? "delta-down" : saving < 0 ? "delta-up" : "muted"}>
+              {T("youSave")} {val(r, saving)}{T("perYear")} ({saving >= 0 ? "−" : "+"}{Math.abs(pct)}%)
+            </b>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /* ---------- comparison chart: Results / What if… / Promise ---------- */
 const CAT_TITLE: Record<CategoryId, string> = {
   home: "secHome", food: "secFood", mobility: "secMobility", travel: "secTravel",
@@ -475,6 +502,7 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
 }) {
   const { T, lang, register, setRegister } = useContext(Ctx)!;
   const rows = buildChartRows(series, register, "ref", focusId);
+  const [compCat, setCompCat] = useState<CategoryId | null>(null);
   const comp = compositionShares(series, register);
   const fmtVal = (v: number) => (register === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} kg`);
   const deltaTxt = (d: number | null) => (d == null ? "" : `${d > 0 ? "+" : ""}${Math.round(d)}%`);
@@ -500,9 +528,14 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
           <div className="chart-cat-head">
             <b>{T(CAT_TITLE[row.category])}</b>
             <span className="chart-delta">
-              {series.length > 2 && row.deltaSecondVsFirstPct != null && (
+              {series.length > 2 && row.touched && row.modelled && (
                 <span className={deltaCls(row.deltaSecondVsFirstPct)}>
-                  {deltaTxt(row.deltaSecondVsFirstPct)} {vsFirstLabel ?? T("vsNow")}{" · "}
+                  {(() => {
+                    const first = series[0]; const second = focusId ? series.find((x) => x.id === focusId) : series[1];
+                    const d = (second ? row.values[second.id] : 0) - row.values[first.id];
+                    return `${d < 0 ? "−" : "+"}${fmtVal(Math.abs(d))}`;
+                  })()}{" "}
+                  ({deltaTxt(row.deltaSecondVsFirstPct)}) {vsFirstLabel ?? T("vsNow")}{" · "}
                 </span>
               )}
               <span className={deltaCls(series.length > 2 ? row.deltaSecondVsRefPct : row.deltaVsRefPct)}>
@@ -510,7 +543,9 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
               </span>
             </span>
           </div>
-          {series.map((x) => (
+          {!row.modelled ? (
+            <p className="small muted" style={{ margin: "2px 0" }}>{T("notModelled")}</p>
+          ) : series.map((x) => (
             <div className="chart-row" key={x.id}>
               <span className="who">{x.label}</span>
               <div className="chart-track">
@@ -530,13 +565,21 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
               <span className="who">{meta.label}</span>
               <div className="comp-bar">
                 {c.shares.map((sh) => (
-                  <div key={sh.category} className="comp-seg" title={`${T(CAT_TITLE[sh.category])} ${Math.round(sh.pct)}%`}
-                    style={{ width: `${sh.pct}%`, background: CAT_COLOR[sh.category] }} />
+                  <div key={sh.category} className="comp-seg" role="button" tabIndex={0}
+                    title={`${T(CAT_TITLE[sh.category])} ${Math.round(sh.pct)}% · ${fmtVal(sh.value)}${T("perYear")}`}
+                    onClick={() => setCompCat(sh.category)}
+                    style={{ width: `${sh.pct}%`, background: CAT_COLOR[sh.category], cursor: "pointer" }} />
                 ))}
               </div>
             </div>
           );
         })}
+        {compCat && (
+          <p className="small" style={{ margin: "6px 0 0" }}>
+            <b>{T(CAT_TITLE[compCat])}</b>: {series.map((x) =>
+              `${x.label} ${fmtVal(Math.max(0, x.byCategory[compCat]?.[register] ?? 0))}`).join(" · ")}{T("perYear")}
+          </p>
+        )}
         <div className="comp-legend">
           {(Object.keys(CAT_COLOR) as CategoryId[]).filter((c) => c !== "work").map((c) => (
             <span key={c}><i style={{ background: CAT_COLOR[c] }} />{T(CAT_TITLE[c])}</span>
@@ -1187,6 +1230,12 @@ export default function ImpactApp() {
             ) : (
               <p className="small muted">{T("promiseTopNote")} {T("promiseDuration")} <b>{promiseDeadline(today)}</b></p>
             )}
+            <AbsSummary
+              now={promise ? promise.baselineTotal : calc.total}
+              next={promise ? promiseProjectedTotal(promise)
+                : { eur: Math.max(0, calc.total.eur + draftSums.eur), co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) }}
+              reference={benchmark.total}
+              nowLabel={promise ? T("seriesBaseline") : T("seriesNow")} nextLabel={T("seriesPromise")} />
             <ComparisonChart focusId="promise" vsFirstLabel={promise ? `vs ${T("seriesBaseline")}` : T("vsNow")}
               series={promise ? [
                 { id: "baseline", label: T("seriesBaseline"), color: "#457b9d", byCategory: promise.baselineByCategory, total: promise.baselineTotal },
@@ -1307,6 +1356,25 @@ export default function ImpactApp() {
             <h2 className="serif" style={{ marginTop: 0 }}>{T("whatifTitle")}</h2>
             <p className="info">🧪 {T("whatifSimNote")}</p>
             <p className="small muted">{T("realityNote")}</p>
+            <AbsSummary now={calc.total} next={scenarioTotal} reference={benchmark.total}
+              nowLabel={T("seriesNow")} nextLabel={T("seriesScenario")} />
+            {scenarioIds.length > 0 && (
+              <p className="small"><b>{T("triedActions")}:</b>{" "}
+                {allActions.filter((a) => scenarioIds.includes(a.id)).map((a) => actionTitle(a.id)).join(" · ")}</p>
+            )}
+            {JSON.stringify([...draftIds].sort()) !== JSON.stringify([...scenarioIds].sort()) && draftIds.length > 0 && (
+              <p className="small muted">{T("draftDiffers")}: {T("youSave")}{" "}
+                {fmtEur(lang, Math.abs(draftSums.eur))} · {fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e ·{" "}
+                {fmt(lang, Math.abs(draftSums.waste))} kg{T("perYear")}</p>
+            )}
+            {summary.compensate > 0 && <p className="small muted">🤝 {T("compSeparateNote")}</p>}
+            <div className="row" style={{ margin: "10px 0" }}>
+              <button className="btn" disabled={scenarioIds.length === 0}
+                onClick={() => { patch((st) => commitScenario(st, today)); goTab("levers"); }}>
+                {draftIds.length > 0 && JSON.stringify([...draftIds].sort()) !== JSON.stringify([...scenarioIds].sort())
+                  ? T("updatePromiseScenario") : T("commitAll")} →
+              </button>
+            </div>
             <ComparisonChart
               series={[
                 { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },

@@ -265,3 +265,43 @@ describe("Already-light profile: nothing already done is re-sold", () => {
     expect(done).toContain("habit:ledEverywhere");
   });
 });
+
+describe("scenario model: try per action, commit all at the end", () => {
+  it("toggle try does not commit; commit-all moves tried set to draft", async () => {
+    const { toggleTry, commitScenario } = await import("@/lib/flow");
+    let s = defaultState();
+    s = toggleTry(s, "thermo");
+    s = toggleTry(s, "led");
+    expect(s.scenarioSelected).toEqual(["thermo", "led"]);
+    expect(s.planSelected).toEqual([]);
+    s = commitScenario(s, "2026-12-29");
+    expect(s.planSelected).toEqual(["thermo", "led"]);
+    // post-commit change: draft unchanged until re-commit
+    s = toggleTry(s, "led");
+    expect(s.planSelected).toEqual(["thermo", "led"]);
+    s = commitScenario(s, "2026-12-29");
+    expect(s.planSelected).toEqual(["thermo"]);
+  });
+  it("compensate is exclusive with try and excluded from commit", async () => {
+    const { toggleTry, commitScenario, chooseCompensate } = await import("@/lib/flow");
+    const { buildActions } = await import("@/lib/actions");
+    let s = defaultState();
+    s = toggleTry(s, "thermo");
+    const thermo = buildActions(s).find((a) => a.id === "thermo")!;
+    s = chooseCompensate(s, thermo, "2026-12-29");
+    expect(s.scenarioSelected).not.toContain("thermo");
+    s = commitScenario(s, "2026-12-29");
+    expect(s.planSelected).not.toContain("thermo");
+    expect(s.cantDo.thermo).toBe(true);
+  });
+  it("summary totals equal sum of tried actions, no double count", async () => {
+    const { planSums, buildActions } = await import("@/lib/actions");
+    const s = defaultState();
+    const swaps = buildActions(s).filter((a) => a.altGroup === "travelAlt").map((a) => a.id);
+    const sums = planSums(s, ["thermo", "led", ...swaps]);
+    const thermo = buildActions(s).find((a) => a.id === "thermo")!;
+    const led = buildActions(s).find((a) => a.id === "led")!;
+    const firstSwap = buildActions(s).find((a) => a.id === swaps[0])!;
+    expect(sums.co2e).toBeCloseTo(thermo.effect.co2e + led.effect.co2e + firstSwap.effect.co2e, 5);
+  });
+});

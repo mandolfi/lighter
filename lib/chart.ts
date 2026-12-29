@@ -26,7 +26,15 @@ export interface ChartRow {
   /** second series vs reference, % */
   deltaSecondVsRefPct: number | null;
   touched: boolean;
+  /** false when this register is not modelled for the category */
+  modelled: boolean;
 }
+
+/** Registers a category does not model — shown as "not modelled", never 0. */
+export const NOT_MODELLED: Partial<Record<CategoryId, Register[]>> = {
+  home: ["waste"], food: ["waste"], mobility: ["waste"], travel: ["waste"],
+  waste: ["co2e"], purchases: ["co2e"],
+};
 
 export const CHART_CATEGORIES: CategoryId[] = [
   "home", "food", "mobility", "travel", "waste", "purchases", "devices",
@@ -63,6 +71,7 @@ export function buildChartRows(
       deltaSecondVsFirstPct: second ? pct(secondVal, firstVal) : null,
       deltaSecondVsRefPct: second && ref ? pct(secondVal, refVal) : null,
       touched: second ? Math.abs(secondVal - firstVal) > 0.5 : false,
+      modelled: !(NOT_MODELLED[category] ?? []).includes(register),
     };
   });
   // Order by excess of "now" vs reference; categories with no reference
@@ -78,7 +87,7 @@ export function buildChartRows(
 export function compositionShares(
   series: ChartSeries[],
   register: Register,
-): Array<{ seriesId: string; shares: Array<{ category: CategoryId; pct: number }> }> {
+): Array<{ seriesId: string; shares: Array<{ category: CategoryId; pct: number; value: number }> }> {
   return series.map((s) => {
     const total = CHART_CATEGORIES.reduce(
       (acc, c) => acc + Math.max(0, s.byCategory[c]?.[register] ?? 0), 0,
@@ -88,6 +97,7 @@ export function compositionShares(
       shares: CHART_CATEGORIES.map((category) => ({
         category,
         pct: total > 0 ? (Math.max(0, s.byCategory[category]?.[register] ?? 0) / total) * 100 : 0,
+        value: Math.max(0, s.byCategory[category]?.[register] ?? 0),
       })).filter((x) => x.pct > 0.05),
     };
   });

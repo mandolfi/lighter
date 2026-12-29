@@ -152,6 +152,33 @@ export function toggleTry(state: AppState, actionId: string): AppState {
   return s;
 }
 
+/**
+ * Final commit: every tried action enters the draft promise in one block
+ * ("I'll do it — all of it"). Before this it is pure simulation. With a
+ * declared promise, the diff is recorded in its history, never rewritten.
+ */
+export function commitScenario(state: AppState, today: string): AppState {
+  const s = clone(state);
+  const valid = new Set(buildActions(s).map((a) => a.id));
+  const tried = [...new Set(s.scenarioSelected)].filter((id) => valid.has(id) && !s.cantDo[id]);
+  if (s.promise) {
+    const current = s.promise.actions.map((a) => a.id);
+    for (const id of current) {
+      if (!tried.includes(id)) s.promise = modifyPromise(s.promise, today, undefined, id);
+    }
+    for (const id of tried) {
+      if (!current.includes(id)) {
+        const a = buildActions(s).find((x) => x.id === id)!;
+        s.promise = modifyPromise(s.promise, today, { id: a.id, category: a.category, effect: a.effect });
+      }
+    }
+  } else {
+    s.planSelected = tried;
+  }
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
 export function setCompensationChoice(
   state: AppState, key: string, providerId: string, included: boolean, today: string,
 ): AppState {
@@ -205,6 +232,7 @@ export function pruneInvalidDraft(state: AppState): AppState {
 export function migrateDraft(state: AppState): AppState {
   const s = clone(state);
   if (!s.compensationChoices) s.compensationChoices = {};
+  s.scenarioSelected = [...new Set([...s.scenarioSelected, ...s.planSelected])];
   if ((s.flowVersion ?? 1) >= 2) return pruneInvalidDraft(s);
   const valid = new Set(buildActions(s).map((a) => a.id));
   if (!s.promise) {

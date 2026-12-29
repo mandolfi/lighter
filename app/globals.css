@@ -233,3 +233,7 @@ table.src td,table.src th{border-bottom:1px solid var(--line);padding:10px 8px;t
   .stepbar button{padding:8px 12px;font-size:14px}
   .nextbar .btn{width:100%}
 }
+
+.abs-summary { display: grid; gap: 6px; margin: 10px 0; }
+.abs-row { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: space-between;
+  background: var(--paper2); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
