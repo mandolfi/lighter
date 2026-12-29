@@ -13,7 +13,6 @@ export interface DeviceContributor {
   replaceYears: number;
   embodiedKg: number;
   weightKg: number;
-  priceEur: number;
   /** Amortised per year: embodied / years kept. */
   eur: number;
   co2e: number;
@@ -29,7 +28,7 @@ export function deviceContributors(state: AppState): DeviceContributor[] {
     const a = deviceAmortised(def, s);
     out.push({
       id: def.id, count: s.count, replaceYears: s.replaceYears,
-      embodiedKg: def.embodiedKg, weightKg: def.weightKg, priceEur: s.priceEur,
+      embodiedKg: def.embodiedKg, weightKg: def.weightKg,
       eur: a.eur, co2e: a.co2e, waste: a.waste,
     });
   }

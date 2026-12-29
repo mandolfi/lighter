@@ -32,12 +32,15 @@ export interface ChartRow {
 
 /** Registers a category does not model — shown as "not modelled", never 0. */
 export const NOT_MODELLED: Partial<Record<CategoryId, Register[]>> = {
-  home: ["waste"], food: ["waste"], mobility: ["waste"], travel: ["waste"],
-  waste: ["co2e"], purchases: ["co2e"],
+  // € only modelled where derived from declared tariffs (home energy);
+  // spend inputs that do not help CO2 are not asked, never invented.
+  home: ["waste"], food: ["eur", "waste"], mobility: ["eur", "waste"],
+  travel: ["eur", "waste"], waste: ["eur", "co2e"],
+  purchases: ["eur", "co2e"], pets: ["eur", "co2e"], devices: ["eur"],
 };
 
 export const CHART_CATEGORIES: CategoryId[] = [
-  "home", "food", "mobility", "travel", "waste", "purchases", "devices",
+  "home", "food", "mobility", "travel", "waste", "purchases", "pets", "devices",
 ];
 
 const pct = (v: number, base: number): number | null =>

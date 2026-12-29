@@ -1,7 +1,7 @@
 import {
   AppState, CAR_FACTOR, CategoryId, DEVICES, GRID_FACTOR, GREEN_TARIFF_FACTOR,
   HEAT_FACTOR, Inputs, Triple, beefSavingKgYear, calculate, foodFactors,
-  hotelFactorFor, placeForPostcode, zeroTriple,
+  hotelFactorFor, placeForPostcode, standbyWatts, zeroTriple,
 } from "./model";
 
 export interface CoachAction {
@@ -74,13 +74,13 @@ export function swapOptions(state: AppState): SwapOption[] {
 /** Source trip for a destination swap: the flight leg with most CO₂e. */
 export interface TripLeg {
   kind: "national" | "continental" | "intercontinental";
-  trips: number; km: number; cost: number; mode: Inputs["modeNational"];
+  trips: number; km: number; mode: Inputs["modeNational"];
 }
 export function tripLegs(i: Inputs): TripLeg[] {
   return [
-    { kind: "national" as const, trips: i.tripsNational, km: i.kmNational, cost: i.costNationalEur, mode: i.modeNational },
-    { kind: "continental" as const, trips: i.tripsContinental, km: i.kmContinental, cost: i.costContinentalEur, mode: i.modeContinental },
-    { kind: "intercontinental" as const, trips: i.tripsIntercontinental, km: i.kmIntercontinental, cost: i.costIntercontinentalEur, mode: i.modeIntercontinental },
+    { kind: "national" as const, trips: i.tripsNational, km: i.kmNational, mode: i.modeNational },
+    { kind: "continental" as const, trips: i.tripsContinental, km: i.kmContinental, mode: i.modeContinental },
+    { kind: "intercontinental" as const, trips: i.tripsIntercontinental, km: i.kmIntercontinental, mode: i.modeIntercontinental },
   ].filter((l) => l.trips > 0 && i.travelPeople > 0);
 }
 /** Largest flight leg (for flight→train and destination swap from a flight). */
@@ -134,14 +134,15 @@ export function buildActions(state: AppState): CoachAction[] {
     });
   }
   const netElec = Math.max(0, i.electricityKwh - i.solarKwh);
-  if (netElec > 0 && i.standbyWatts > 5) {
-    const kwh = Math.min(netElec, ((i.standbyWatts - 5) / 1000) * 16 * 365);
+  const sbWatts = standbyWatts(i);
+  if (netElec > 0 && sbWatts > 5) {
+    const kwh = Math.min(netElec, ((sbWatts - 5) / 1000) * 16 * 365);
     push({
       id: "standby", category: "home", effort: "easy",
       effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
       enabler: { name: "Verbraucherzentrale — Standby", url: "https://www.verbraucherzentrale.de/wissen/energie" },
-      derivation: { watts: i.standbyWatts, kwh: Math.round(kwh) },
-      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.standbyWatts = 5; return n; },
+      derivation: { watts: Math.round(sbWatts), count: i.standbyCount, kwh: Math.round(kwh) },
+      apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.standbyCount = Math.min(n.inputs.standbyCount, 2); return n; },
     });
   }
   if (netElec > 0 && i.washCyclesWeek > 0 && (i.washTempC ?? 60) > 30) {
@@ -207,11 +208,11 @@ export function buildActions(state: AppState): CoachAction[] {
 
   if ((cars >= 2) || (cars === 1 && ownKm > 0 && ownKm < (i.carShareThresholdKm ?? 5000))) {
     const sharedKm = cars >= 2 ? (i.secondCarKm ?? 0) : ownKm;
-    // € only from declared fixed costs vs editable tariff; CO2e not modelled
-    // (same km driven; embodied car saving has no solid factor here).
-    const fixedSaved = cars > 0 ? (i.carCostEurMonth * 12) / cars : 0;
+    // € not modelled: owning costs are not asked (they do not help CO2);
+    // sharing cost = km x declared tariff shown in derivation. CO2e not
+    // modelled (same km driven; embodied saving has no solid factor).
     const tariff = i.carShareEurKm ?? 0;
-    const eurSaving = tariff > 0 ? fixedSaved - sharedKm * tariff : 0;
+    const eurSaving = 0;
     out.push({
       id: "carShare", category: "mobility", effort: "medium",
       effect: neg(eurSaving, 0, 0),
@@ -220,7 +221,7 @@ export function buildActions(state: AppState): CoachAction[] {
         : { name: "Enjoy (Enilive)", url: "https://enjoy.eni.com/" },
       derivation: {
         cars, km: sharedKm, threshold: i.carShareThresholdKm ?? 5000,
-        fixedSaved: Math.round(fixedSaved), tariff,
+        sharingCost: Math.round(sharedKm * tariff), tariff,
       },
       apply: (st) => {
         const n = clone(st);
@@ -251,7 +252,7 @@ export function buildActions(state: AppState): CoachAction[] {
       const co2Saving = src.mode === "car"
         ? src.km * 0.19 - people * km * TRAIN_PKM
         : people * (src.km * legFactor(src.mode) - km * TRAIN_PKM);
-      const eurSaving = people * (src.cost - cost);
+      const eurSaving = 0; // travel € not modelled: cost/person not asked
       push({
         id: `swap-${opt.id}`, category: "travel", effort: "medium", altGroup: "travelAlt",
         effect: neg(eurSaving, co2Saving, 0),
@@ -263,8 +264,8 @@ export function buildActions(state: AppState): CoachAction[] {
           if (src.kind === "intercontinental") n.inputs.tripsIntercontinental = Math.max(0, n.inputs.tripsIntercontinental - 1);
           if (src.kind === "continental") n.inputs.tripsContinental = Math.max(0, n.inputs.tripsContinental - 1);
           if (src.kind === "national") n.inputs.tripsNational = Math.max(0, n.inputs.tripsNational - 1);
-          if (km <= 1000) { n.inputs.tripsNational += 1; n.inputs.modeNational = "train"; n.inputs.kmNational = km; n.inputs.costNationalEur = cost; }
-          else { n.inputs.tripsContinental += 1; n.inputs.modeContinental = "train"; n.inputs.kmContinental = km; n.inputs.costContinentalEur = cost; }
+          if (km <= 1000) { n.inputs.tripsNational += 1; n.inputs.modeNational = "train"; n.inputs.kmNational = km; }
+          else { n.inputs.tripsContinental += 1; n.inputs.modeContinental = "train"; n.inputs.kmContinental = km; }
           return n;
         },
       });
@@ -274,7 +275,7 @@ export function buildActions(state: AppState): CoachAction[] {
       const co2Saving = src.mode === "car"
         ? 0.5 * src.km * 0.19
         : 0.5 * i.travelPeople * src.km * legFactor(src.mode);
-      const eurSaving = 0.5 * i.travelPeople * src.cost;
+      const eurSaving = 0;
       push({
         id: "freq", category: "travel", effort: "hard", altGroup: "travelAlt",
         effect: neg(eurSaving, co2Saving, 0),
@@ -333,8 +334,8 @@ export function buildActions(state: AppState): CoachAction[] {
 
   /* Purchases: buy 10% fewer new things */
   const totalItems = i.clothesItems + i.electronicsItems + i.furnitureItems + i.otherItems;
-  if (totalItems > 0 && i.purchasesEurMonth > 0) {
-    const eurSaving = i.purchasesEurMonth * 12 * 0.1;
+  if (totalItems > 0) {
+    const eurSaving = 0; // purchases € not modelled
     const kgSaving = (i.clothesItems * 0.5 + i.electronicsItems * 5 + i.furnitureItems * 8 + i.otherItems * 0.5) * 0.1;
     push({
       id: "buyLess", category: "purchases", effort: "medium",
@@ -347,7 +348,6 @@ export function buildActions(state: AppState): CoachAction[] {
         n.inputs.electronicsItems = Math.round(n.inputs.electronicsItems * 0.9);
         n.inputs.furnitureItems = Math.round(n.inputs.furnitureItems * 0.9);
         n.inputs.otherItems = Math.round(n.inputs.otherItems * 0.9);
-        n.inputs.purchasesEurMonth = Math.round(n.inputs.purchasesEurMonth * 0.9);
         return n;
       },
     });
@@ -359,11 +359,9 @@ export function buildActions(state: AppState): CoachAction[] {
   if (phone?.owned && phone.replaceYears < 5) {
     const before = (phoneDef.embodiedKg * phone.count) / phone.replaceYears;
     const after = (phoneDef.embodiedKg * phone.count) / (phone.replaceYears + 1);
-    const eurBefore = (phone.priceEur * phone.count) / phone.replaceYears;
-    const eurAfter = (phone.priceEur * phone.count) / (phone.replaceYears + 1);
     push({
       id: "phonePlus", category: "devices", effort: "easy",
-      effect: neg(eurBefore - eurAfter, before - after, 0),
+      effect: neg(0, before - after, 0), // device price not asked: € not modelled
       enabler: { name: "iFixit / Repair Café", url: "https://www.ifixit.com/" },
       derivation: { from: phone.replaceYears, to: phone.replaceYears + 1, count: phone.count },
       apply: (s) => { const n = clone(s); n.devices["phone"].replaceYears += 1; return n; },
@@ -402,7 +400,7 @@ export function alreadyDone(state: AppState): string[] {
   if (i.heatingKwh > 0 && (i.indoorTempC ?? 21) <= 20) out.push("thermo20");
   if (i.washCyclesWeek > 0 && (i.washTempC ?? 60) <= 30) out.push("wash30done");
   if (i.oldBulbs === 0) out.push("ledDone");
-  if (i.standbyWatts <= 5) out.push("standbyDone");
+  if (standbyWatts(i) <= 5) out.push("standbyDone");
   for (const h of HABITS) if (state.habits?.[h.id] === "done") out.push(`habit:${h.id}`);
   return out;
 }

@@ -100,8 +100,9 @@ describe("reference profile derivation (no linear per-person scaling)", () => {
     // 9.8 t/person wider perimeter, declared not comparable 1:1.
     expect(ref.total.co2e).toBeGreaterThan(9000);
     expect(ref.total.co2e).toBeLessThan(12000);
-    expect(ref.total.eur).toBeGreaterThan(20000);
-    expect(ref.total.eur).toBeLessThan(28000);
+    // € modelled only from declared tariffs (home energy + hotel nights).
+    expect(ref.total.eur).toBeGreaterThan(2000);
+    expect(ref.total.eur).toBeLessThan(4000);
     // Waste incl. future purchases ~1.6 t vs Destatis 433 kg/person household waste
     expect(ref.total.waste).toBeGreaterThan(1300);
     expect(ref.total.waste).toBeLessThan(1900);

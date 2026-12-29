@@ -65,9 +65,9 @@ describe("action preconditions — never re-sell what the scan already says", ()
 
   it("standby: only above the 5 W residual, saving proportional to the excess", () => {
     const s = defaultState();
-    set(s, { standbyWatts: 5 });
+    set(s, { standbyCount: 1, standbyWattsEach: 5 });
     expect(ids(s)).not.toContain("standby");
-    set(s, { standbyWatts: 25 });
+    set(s, { standbyCount: 5, standbyWattsEach: 5 }); // 5 lights x 5 W = 25 W derived
     const kwh = ((25 - 5) / 1000) * 16 * 365;
     expect(act(s, "standby")!.effect.co2e).toBeCloseTo(-kwh * 0.353, 3);
     set(s, { electricityKwh: 0, solarKwh: 0 });

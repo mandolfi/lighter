@@ -248,3 +248,8 @@ table.src td,table.src th{border-bottom:1px solid var(--line);padding:10px 8px;t
 @media (max-width:520px){.sticky-commit .btn{width:100%}}
 .commit-banner{background:var(--paper2);border:1px solid #65a30d;border-radius:12px;padding:12px 14px;margin:0 0 14px;font-weight:800}
 .promise-steps{margin:10px 0;padding-left:22px;line-height:1.7}
+.sticky-chart{position:sticky;top:58px;z-index:18;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin:14px 0;box-shadow:0 8px 24px rgba(0,0,0,.22)}
+.sticky-chart-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:6px}
+.sticky-chart .comp-row{margin:4px 0}
+.train-card>.action{margin:10px 0}
+@media (max-width:520px){.sticky-chart{top:54px;padding:8px 10px}.sticky-chart .who{min-width:64px;font-size:12px}}

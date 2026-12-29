@@ -231,9 +231,11 @@ export function toggleTry(state: AppState, actionId: string): AppState {
   if (s.scenarioSelected.includes(actionId)) {
     s.scenarioSelected = s.scenarioSelected.filter((x) => x !== actionId);
   } else {
-    // Destination swaps replace each other (same trip, different destination).
-    const base = actionId.startsWith("swap-")
-      ? s.scenarioSelected.filter((x) => !x.startsWith("swap-"))
+    // Train variants are one card, exclusive choice: same destination by
+    // train XOR nearer destination by train (never both, never double).
+    const isTrainVariant = actionId === "flightTrain" || actionId.startsWith("swap-");
+    const base = isTrainVariant
+      ? s.scenarioSelected.filter((x) => x !== "flightTrain" && !x.startsWith("swap-"))
       : s.scenarioSelected;
     s.scenarioSelected = [...base, actionId];
   }

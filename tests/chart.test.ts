@@ -48,8 +48,8 @@ describe("absolute stacked total chart", () => {
     expect(sc.barWidthPct).toBeLessThan(a.barWidthPct / 2);
   });
 
-  it("eur register models every category (nothing excluded)", () => {
+  it("eur register models only home; spend categories excluded, named", () => {
     const [a] = absoluteStacked([now], "eur");
-    expect(a.excluded).toEqual([]);
+    expect(a.excluded).toEqual(["food", "mobility", "travel", "waste", "purchases", "pets", "devices"]);
   });
 });

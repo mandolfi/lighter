@@ -26,9 +26,9 @@ describe("core calculations (regression cases)", () => {
 
   it("device amortisation: phone 57 kg over 3 years, 2 phones", () => {
     const def = DEVICES.find((d) => d.id === "phone")!;
-    const a = deviceAmortised(def, { owned: true, count: 2, ageYears: 1, replaceYears: 3, priceEur: 500 });
+    const a = deviceAmortised(def, { owned: true, count: 2, ageYears: 1, replaceYears: 3 });
     expect(a.co2e).toBeCloseTo(38);
-    expect(a.eur).toBeCloseTo(333.33, 1);
+    expect(a.eur).toBe(0); // price not asked: € not modelled
   });
 
   it("purchases generate future waste kg, distinct from bags", () => {
@@ -53,9 +53,9 @@ describe("core calculations (regression cases)", () => {
     const ref4 = referenceCalc("DE", 4, "medium");
     const ref4Essential = referenceCalc("DE", 4, "essential");
     expect(ref4.total.eur).toBeGreaterThan(ref4Essential.total.eur);
-    // Destatis family-of-4 clothes+home alone = €5,580/yr; reference purchases
-    // at Medium must be in that order, never ~€3,172 total.
-    expect(ref4.byCategory.purchases.eur).toBeGreaterThan(4000);
+    // Purchases € is not modelled (spend does not help CO2); future kg are.
+    expect(ref4.byCategory.purchases.eur).toBe(0);
+    expect(ref4.byCategory.purchases.waste).toBeGreaterThan(100);
   });
 
   it("postcode: 80331 → Munich, 20121 → Milan, unknown → null", () => {

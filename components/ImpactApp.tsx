@@ -23,7 +23,7 @@ import {
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
-import { ChartSeries, Register, absoluteStacked, buildChartRows } from "@/lib/chart";
+import { ChartSeries, NOT_MODELLED, Register, absoluteStacked, buildChartRows } from "@/lib/chart";
 import {
   addMonths, checkinDates, createPromise, migratePromise, promiseDeadline,
   promiseProjectedByCategory, promiseProjectedTotal, promiseTarget, promiseVerdict,
@@ -35,7 +35,7 @@ import { LangSwitch } from "./Landing";
 type Tab = Step | "sources";
 
 
-function sanitise(parsed: unknown): AppState | null {
+export function sanitise(parsed: unknown): AppState | null {
   try {
     const p = parsed as { schema?: number; data?: Record<string, unknown> };
     if (!p || p.schema !== 1 || !p.data) return null;
@@ -49,8 +49,8 @@ function sanitise(parsed: unknown): AppState | null {
         elec: "electricityKwh", pv: "solarKwh", heat: "heatingKwh",
         beef: "beefKgWeek", pork: "porkKgWeek", poultry: "poultryKgWeek",
         cheese: "cheeseKgWeek", milk: "milkLWeek", eggs: "eggsWeek",
-        bread: "breadKgWeek", legumes: "legumesKgWeek", foodSpend: "foodSpendEurMonth",
-        carKm: "carKm", carCost: "carCostEurMonth", transitCost: "transitCostEurMonth",
+        bread: "breadKgWeek", legumes: "legumesKgWeek",
+        carKm: "carKm",
         hotelNights: "hotelNights", hotelStars: "hotelStars", people: "people",
       };
       for (const [k, target] of Object.entries(map)) {
@@ -69,6 +69,25 @@ function sanitise(parsed: unknown): AppState | null {
     if (d.inputs && !("carsCount" in d.inputs)) {
       merged.inputs.carsCount = inferCarsCount(merged.inputs.carKm ?? 0);
     }
+    // Legacy €-spend fields are dropped (they never helped CO2); scan,
+    // promise and compensations are preserved untouched.
+    const legacy = merged.inputs as unknown as Record<string, unknown>;
+    if (typeof legacy.standbyWatts === "number" && !("standbyCount" in (d.inputs ?? {}))) {
+      merged.inputs.standbyCount = Math.max(0, Math.round((legacy.standbyWatts as number) / 3));
+    }
+    if (typeof legacy.petsKgYear === "number" && (legacy.petsKgYear as number) > 0
+      && !merged.inputs.dogs && !merged.inputs.cats) {
+      merged.inputs.cats = 1;
+      merged.inputs.petKgPerCatYear = legacy.petsKgYear as number;
+    }
+    if (merged.inputs.secondHomeKwh > 0 && !("hasSecondHome" in (d.inputs ?? {}))) {
+      merged.inputs.hasSecondHome = true;
+    }
+    for (const k of ["foodSpendEurMonth","rentalCarEurYear","carCostEurMonth","transitCostEurMonth",
+      "costNationalEur","costContinentalEur","costIntercontinentalEur","wasteFeeEurMonth",
+      "pfandEurMonth","purchasesEurMonth","petsEurMonth","petsKgYear","secondHomeEurMonth",
+      "workEurMonth","standbyWatts"]) delete legacy[k];
+    for (const dev of Object.values(merged.devices) as unknown as Array<Record<string, unknown>>) delete dev.priceEur;
     if (!["en", "it", "de"].includes(merged.lang)) merged.lang = "en";
     if (!["DE", "IT"].includes(merged.country)) merged.country = "DE";
     // Older exports have no scenario/promise: default them, never break import.
@@ -113,7 +132,7 @@ interface CtxValue {
 }
 const Ctx = createContext<CtxValue | null>(null);
 
-function tripleLine(lang: Lang, T: (k: string) => string, mine: Triple, benchmark: Triple) {
+function tripleLine(lang: Lang, T: (k: string) => string, mine: Triple, benchmark: Triple, cat?: CategoryId) {
   const cell = (v: number, r: number, unit: string, money = false) => {
     const delta = r > 0 ? Math.round(((v - r) / r) * 100) : 0;
     const cls = delta > 5 ? "delta-up" : delta < -5 ? "delta-down" : "";
@@ -126,9 +145,11 @@ function tripleLine(lang: Lang, T: (k: string) => string, mine: Triple, benchmar
       </span>
     );
   };
+  const nm = (r: Register) => cat != null && (NOT_MODELLED[cat] ?? []).includes(r);
+  const nmCell = (label: string) => <span><b>{label} — {T("notModelled")}</b></span>;
   return (
     <span className="triple-line">
-      {T("yours")}: {cell(mine.eur, benchmark.eur, "", true)} · {cell(mine.co2e, benchmark.co2e, "kg CO₂e")} · {cell(mine.waste, benchmark.waste, "kg")}
+      {T("yours")}: {nm("eur") ? nmCell("€") : cell(mine.eur, benchmark.eur, "", true)} · {nm("co2e") ? nmCell("CO₂e") : cell(mine.co2e, benchmark.co2e, "kg CO₂e")} · {nm("waste") ? nmCell("kg") : cell(mine.waste, benchmark.waste, "kg")}
       <span className="muted"> {T("perYear")}</span>
     </span>
   );
@@ -211,7 +232,7 @@ function Section({ id, title, cat, children }: { id: string; title: string; cat?
     onToggle={(e) => setOpenSections((o) => ({ ...o, [id]: (e.target as HTMLDetailsElement).open }))}>
     <summary>
       <div className="sec-head"><h3>{title}</h3>
-        {cat && tripleLine(lang, T, calc.byCategory[cat], benchmark.byCategory[cat])}
+        {cat && tripleLine(lang, T, calc.byCategory[cat], benchmark.byCategory[cat], cat)}
       </div>
       {cat && <div className="small muted">{T("refContext")}: {refLabel}</div>}
     </summary>
@@ -289,8 +310,7 @@ function WhyHelper({ cat }: { cat: CategoryId }) {
           <li key={c.id}>
             <b>{T("device_" + c.id)}</b>{c.count > 1 ? ` ×${c.count}` : ""}: {n(c.embodiedKg)} kg CO₂e
             {c.count > 1 ? ` ×${c.count}` : ""} ÷ {n(c.replaceYears)} {T("unitYears")} ={" "}
-            <b>{n(c.co2e)} kg CO₂e{T("unitPerYear")}</b> · {n(c.waste, 1)} kg e-waste{T("unitPerYear")} ·{" "}
-            {fmtEur(lang, c.eur)}{T("unitPerYear")}
+            <b>{n(c.co2e)} kg CO₂e{T("unitPerYear")}</b> · {n(c.waste, 1)} kg e-waste{T("unitPerYear")}
           </li>
         ))}
       </ul>
@@ -306,14 +326,17 @@ function WhyHelper({ cat }: { cat: CategoryId }) {
     const replacements = deviceContributors(state)
       .reduce((acc, c) => acc + c.count / c.replaceYears, 0);
     const genericElectronics = Math.max(0, i.electronicsItems - replacements);
-    const gridFactor = i.greenTariff ? GREEN_TARIFF_FACTOR : GRID_FACTOR[state.country];
     numbers = <p>{fill("help_purchases_numbers", {
       total: n(calc.byCategory.purchases.waste),
       clothes: n(i.clothesItems * ITEM_KG.clothes),
       electronics: n(genericElectronics * ITEM_KG.electronics),
       furniture: n(i.furnitureItems * ITEM_KG.furniture),
-      other: n(i.otherItems * ITEM_KG.other), pets: n(i.petsKgYear),
-      kwh: n(i.secondHomeKwh), co2: n(i.secondHomeKwh * gridFactor),
+      other: n(i.otherItems * ITEM_KG.other),
+    })}</p>;
+  } else if (cat === "pets") {
+    numbers = <p>{fill("help_pets_numbers", {
+      dogs: n(i.dogs), kgDog: n(i.petKgPerDogYear), cats: n(i.cats),
+      kgCat: n(i.petKgPerCatYear), total: n(calc.byCategory.pets.waste),
     })}</p>;
   } else {
     numbers = <p>{fill("help_work_numbers", {
@@ -370,8 +393,8 @@ function HabitChips({ section }: { section: CategoryId }) {
 }
 
 /* ---------- action card: choosing happens ONLY in What if… ---------- */
-function ActionCard({ a, rank, variant = "report" }: {
-  a: CoachAction; rank?: number; variant?: "report" | "whatif";
+function ActionCard({ a, rank, variant = "report", titleOverride }: {
+  a: CoachAction; rank?: number; variant?: "report" | "whatif"; titleOverride?: string;
 }) {
   const { state, T, lang, patch, goTab } = useContext(Ctx)!;
   const today = new Date().toISOString().slice(0, 10);
@@ -382,7 +405,7 @@ function ActionCard({ a, rank, variant = "report" }: {
     : state.planSelected.includes(a.id);
   const titleKey = a.id.startsWith("swap-") ? `swap_${a.id.slice(5)}` : `act_${a.id}`;
   const how = howSteps(lang, a.id, state.country);
-  const title = a.id === "hotel3" ? `Hotel ${String(a.derivation.stars)}★ → 3★` : T(titleKey);
+  const title = titleOverride ?? (a.id === "hotel3" ? `Hotel ${String(a.derivation.stars)}★ → 3★` : T(titleKey));
   // Sequential marginal: what this move adds given the others already tried.
   const scenarioIdsAll = [...new Set([...state.scenarioSelected, ...state.planSelected,
     ...(state.promise?.actions.map((x) => x.id) ?? [])])];
@@ -426,7 +449,7 @@ function ActionCard({ a, rank, variant = "report" }: {
           {" "}({state.country === "DE" ? "ifeu DE, range 11–30+" : "ADEME proxy"})
         </p>
       )}
-      {a.id.startsWith("swap-") && <p className="small muted">{T("swapNote")} ({String(a.derivation.km)} km, {fmtEur(lang, Number(a.derivation.cost))}{T("perPersonShort")}, {T(a.derivation.basis === "from" ? "priceFrom" : "priceAssumption")})</p>}
+      {a.id.startsWith("swap-") && <p className="small muted">{T("swapNote")} ({String(a.derivation.km)} km)</p>}
       {a.id === "tgtg" && <p className="small muted">{T("tgtgNote")}</p>}
       {marginalDiffers && marginal && (
         <p className="info small" style={{ margin: "6px 0" }}>
@@ -471,9 +494,29 @@ const catActions = (state: AppState, cat: CategoryId) =>
   buildActions(state).filter((a) => a.category === cat)
     .sort((a, b) => Math.abs(b.effect.co2e) + Math.abs(b.effect.eur) - (Math.abs(a.effect.co2e) + Math.abs(a.effect.eur)));
 
-const stateOf = (mine: Triple, benchmark: Triple) => {
-  const ratios = [mine.eur / Math.max(1, benchmark.eur), mine.co2e / Math.max(1, benchmark.co2e), mine.waste / Math.max(1, benchmark.waste)];
-  const worst = Math.max(...ratios);
+const isTrainVariant = (a: CoachAction) => a.id === "flightTrain" || a.id.startsWith("swap-");
+/** One "Travel by train" card: same-destination and nearer-destination are
+ *  variants of the same move, exclusive choice, never two lookalike cards. */
+function TrainCard({ actions, variant }: { actions: CoachAction[]; variant: "report" | "whatif" }) {
+  const { T } = useContext(Ctx)!;
+  const same = actions.filter((a) => a.id === "flightTrain");
+  const nearer = actions.filter((a) => a.id.startsWith("swap-"));
+  if (!same.length && !nearer.length) return null;
+  return (
+    <div className="action train-card">
+      <h4>🚆 {T("trainCardTitle")}</h4>
+      <p className="small muted">{T("trainPickOne")}</p>
+      {same.map((a) => <ActionCard key={a.id} a={a} variant={variant} titleOverride={T("trainSame")} />)}
+      {nearer.map((a) => <ActionCard key={a.id} a={a} variant={variant} titleOverride={`${T("trainNearer")} — ${T(`swap_${a.id.slice(5)}`)}`} />)}
+    </div>
+  );
+}
+const stateOf = (mine: Triple, benchmark: Triple, cat?: CategoryId) => {
+  const regs: Register[] = ["eur", "co2e", "waste"];
+  const ratios = regs
+    .filter((r) => !(cat && (NOT_MODELLED[cat] ?? []).includes(r)))
+    .map((r) => (benchmark[r] > 0 ? mine[r] / benchmark[r] : 1));
+  const worst = Math.max(...ratios, 0);
   return worst > 1.15 ? "over" : worst < 0.9 ? "good" : "in";
 };
 
@@ -508,11 +551,11 @@ function AbsSummary({ now, next, reference, nowLabel, nextLabel }: {
 /* ---------- comparison chart: Results / What if… / Promise ---------- */
 const CAT_TITLE: Record<CategoryId, string> = {
   home: "secHome", food: "secFood", mobility: "secMobility", travel: "secTravel",
-  waste: "secWaste", purchases: "secPurchases", devices: "secDevices", work: "secWork",
+  waste: "secWaste", purchases: "secPurchases", pets: "secPets", devices: "secDevices", work: "secWork",
 };
 const CAT_COLOR: Record<CategoryId, string> = {
   home: "#1b7a43", food: "#7fb069", mobility: "#2a9d8f", travel: "#e9c46a",
-  waste: "#606c38", purchases: "#bc6c25", devices: "#457b9d", work: "#888888",
+  waste: "#606c38", purchases: "#bc6c25", pets: "#9d4edd", devices: "#457b9d", work: "#888888",
 };
 export interface UiSeries extends ChartSeries { label: string; color: string }
 
@@ -636,6 +679,51 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
           })}
         </p>
       </details>
+    </div>
+  );
+}
+
+/** Compact absolute stacked bars that stay fixed while scrolling What if… */
+function StickyScenarioChart({ series }: { series: UiSeries[] }) {
+  const { T, lang, register, setRegister } = useContext(Ctx)!;
+  const [open, setOpen] = useState(true);
+  const comp = absoluteStacked(series, register);
+  const fmtVal = (v: number) => (register === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} kg`);
+  return (
+    <div className="sticky-chart" data-testid="sticky-chart">
+      <div className="sticky-chart-head">
+        <b className="small">{T("totalByCategory")} ({register === "eur" ? "€" : register === "co2e" ? "kg CO₂e" : "kg"}{T("perYear")})</b>
+        <div className="seg">
+          {([["eur", "regEur"], ["co2e", "regCo2"], ["waste", "regWaste"]] as Array<[Register, string]>).map(([r, k]) => (
+            <button key={r} className={register === r ? "on" : ""} aria-pressed={register === r}
+              onClick={() => setRegister(r)}>{T(k)}</button>
+          ))}
+          <button aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? "▾" : "▸"}</button>
+        </div>
+      </div>
+      {open && comp.map((c) => {
+        const meta = series.find((x) => x.id === c.seriesId)!;
+        return (
+          <div className="comp-row abs" key={c.seriesId}>
+            <span className="who">{meta.label}</span>
+            <div className="comp-track">
+              <div className="comp-bar" style={{ width: `${c.barWidthPct}%` }}>
+                {c.segments.map((sh) => (
+                  <div key={sh.category} className="comp-seg"
+                    title={`${T(CAT_TITLE[sh.category])} ${fmtVal(sh.value)}${T("perYear")}`}
+                    style={{ width: `${sh.widthPct}%`, background: CAT_COLOR[sh.category] }} />
+                ))}
+              </div>
+            </div>
+            <span className="chart-val">{fmtVal(c.total)}</span>
+          </div>
+        );
+      })}
+      {open && comp[0] && comp[0].excluded.length > 0 && (
+        <p className="small muted" style={{ margin: "4px 0 0" }}>
+          {comp[0].excluded.map((c) => T(CAT_TITLE[c])).join(", ")}: {T("excludedNotModelled")}.
+        </p>
+      )}
     </div>
   );
 }
@@ -925,26 +1013,42 @@ export default function ImpactApp() {
           </Section>
 
           <Section id="home" title={T("secHome")} cat="home">
-            <Select id="heatingFuel" label={T("heatingFuel")} options={[
-              ["gas", T("fuelGas")], ["oil", T("fuelOil")], ["heatpump", T("fuelHeatpump")],
-              ["district", T("fuelDistrict")], ["wood", T("fuelWood")],
-            ]} />
             <Field id="electricityKwh" label={T("electricity")} unit={`kWh${T("unitPerYear")}`} step={100}
               hint={`${T("elecHelp")} (${fmt(lang, i.people * 900 + 800)} kWh)`} />
             <div className="row" style={{ display: "flex", gap: 10, margin: "6px 0" }}>
               <button className="btn small ghost" onClick={() => setInput("electricityKwh", i.people * 900 + 800)}>{T("useValue")}</button>
             </div>
             <Field id="solarKwh" label={T("solar")} unit={`kWh${T("unitPerYear")}`} step={100} />
-            <Field id="heatingKwh" label={T("heating")} unit={`kWh${T("unitPerYear")}`} step={500} />
             <div className="field">
               <label>{T("greenTariff")}</label>
               <div className="seg">
                 <button className={!i.greenTariff ? "on" : ""} onClick={() => setInput("greenTariff", false)}>{T("no")}</button>
-                <button className={i.greenTariff ? "on" : ""} onClick={() => setInput("greenTariff", true)}>✓</button>
+                <button className={i.greenTariff ? "on" : ""} onClick={() => setInput("greenTariff", true)}>✓ {T("yes")}</button>
               </div>
+              <div className="hint">{T("greenTariffHelp")}</div>
             </div>
+            <Select id="heatingFuel" label={T("heatingFuel")} options={[
+              ["gas", T("fuelGas")], ["oil", T("fuelOil")], ["heatpump", T("fuelHeatpump")],
+              ["district", T("fuelDistrict")], ["wood", T("fuelWood")],
+            ]} />
+            <Field id="heatingKwh" label={T("heating")} unit={`kWh${T("unitPerYear")}`} step={500} />
+            <div className="field">
+              <label>{T("secondHomeGate")}</label>
+              <div className="seg">
+                <button className={!i.hasSecondHome ? "on" : ""} aria-pressed={!i.hasSecondHome}
+                  onClick={() => setInput("hasSecondHome", false)}>{T("no")}</button>
+                <button className={i.hasSecondHome ? "on" : ""} aria-pressed={i.hasSecondHome}
+                  onClick={() => setInput("hasSecondHome", true)}>✓ {T("yes")}</button>
+              </div>
+              <div className="hint">{T("secondHomeHelp")}</div>
+            </div>
+            {i.hasSecondHome && (
+              <Field id="secondHomeKwh" label={T("secondHomeKwh")} unit={`kWh${T("unitPerYear")}`} step={100} />
+            )}
             <Field id="indoorTempC" label={T("indoorTemp")} unit="°C" step={0.5} />
-            <Field id="standbyWatts" label={T("standbyLabel")} unit="W" step={5} />
+            <Field id="standbyCount" label={T("standbyCount")} unit="" />
+            <Field id="standbyWattsEach" label={T("standbyEach")} unit="W" step={0.5} />
+            <p className="info">= <b>{fmt(lang, i.standbyCount * i.standbyWattsEach)} W</b> · {T("standbyDerived")}</p>
             <Field id="washCyclesWeek" label={T("washCycles")} unit={T("unitPerWeek")} />
             <Field id="washTempC" label={T("washTemp")} unit="°C" step={10} />
             <Field id="oldBulbs" label={T("oldBulbs")} unit="" />
@@ -961,7 +1065,6 @@ export default function ImpactApp() {
             <Field id="eggsWeek" label={T("eggs")} unit={T("unitPerWeek")} />
             <Field id="breadKgWeek" label={T("bread")} unit={`kg${T("unitPerWeek")}`} step={0.5} />
             <Field id="legumesKgWeek" label={T("legumes")} unit={`kg${T("unitPerWeek")}`} step={0.1} />
-            <Field id="foodSpendEurMonth" label={T("foodSpend")} unit={`€${T("unitPerMonth")}`} step={10} />
             <Field id="foodWasteKgWeek" label={T("foodWaste")} unit={`kg${T("unitPerWeek")}`} step={0.5} />
             <HabitChips section="food" />
           </Section>
@@ -981,7 +1084,6 @@ export default function ImpactApp() {
               <>
                 <p className="info">✓ {T("alreadyCar")}</p>
                 <Field id="rentalCarKm" label={T("rentalCarKm")} unit={`km${T("unitPerYear")}`} step={100} />
-                <Field id="rentalCarEurYear" label={T("rentalCarEur")} unit={`€${T("unitPerYear")}`} step={50} />
               </>
             ) : (
               <>
@@ -992,8 +1094,6 @@ export default function ImpactApp() {
                 {(i.carsCount ?? 1) >= 2 && (
                   <Field id="secondCarKm" label={T("secondCarKm")} unit={`km${T("unitPerYear")}`} step={500} />
                 )}
-                <Field id="carCostEurMonth" label={T("carCost")} unit={`€${T("unitPerMonth")}`} step={10} />
-                {i.carKm > 0 && i.carCostEurMonth === 0 && <div className="warn">⚠ {T("carWarn")}</div>}
                 <Field id="carShareThresholdKm" label={T("carShareThreshold")} unit={`km${T("unitPerYear")}`} step={500} />
                 <Field id="carShareEurKm" label={T("carShareTariff")} unit="€/km" step={0.1} />
               </>
@@ -1003,24 +1103,22 @@ export default function ImpactApp() {
             <Field id="transitDaysYear" label={T("transitDays")} unit="" step={5} />
             <Field id="transitPeople" label={T("transitPeople")} unit="" />
             <p className="info">= <b>{fmt(lang, i.transitTripKm * i.transitDaysYear * i.transitPeople)}</b> {T("transitDerived")}</p>
-            <Field id="transitCostEurMonth" label={T("transitCost")} unit={`€${T("unitPerMonth")}`} step={5} />
           </Section>
 
           <Section id="travel" title={T("secTravel")} cat="travel">
             <p className="muted">{T("travelIntro")}</p>
             <Field id="travelPeople" label={T("travelPeople")} unit="" />
             {([
-              ["tripsNational", "modeNational", "kmNational", "costNationalEur", "tripsNational"],
-              ["tripsContinental", "modeContinental", "kmContinental", "costContinentalEur", "tripsContinental"],
-              ["tripsIntercontinental", "modeIntercontinental", "kmIntercontinental", "costIntercontinentalEur", "tripsInter"],
-            ] as const).map(([trips, mode, km, cost, labelKey]) => (
+              ["tripsNational", "modeNational", "kmNational", "tripsNational"],
+              ["tripsContinental", "modeContinental", "kmContinental", "tripsContinental"],
+              ["tripsIntercontinental", "modeIntercontinental", "kmIntercontinental", "tripsInter"],
+            ] as const).map(([trips, mode, km, labelKey]) => (
               <div key={trips} style={{ borderTop: "1px dashed var(--line)", paddingTop: 8 }}>
                 <Field id={trips} label={T(labelKey)} unit={T("unitPerYear")} step={0.5} />
                 <Select id={mode} label={T("mode")} options={[
                   ["flight", T("modeFlight")], ["train", T("modeTrain")], ["car", T("modeCar")], ["bus", T("modeBus")],
                 ]} />
                 <Field id={km} label={T("kmAssumption")} unit="km" step={100} />
-                <Field id={cost} label={T("costPerPerson")} unit="€" step={10} />
                 <p className="small muted">= {fmt(lang, (i[trips] as number) * i.travelPeople * (i[km] as number))} {T("passengerKmYear")}</p>
               </div>
             ))}
@@ -1053,8 +1151,6 @@ export default function ImpactApp() {
                 <p className="small muted">= {fmt(lang, (i[bags] as number) * (i[kg] as number) * 52)} kg{T("unitPerYear")}</p>
               </div>
             ))}
-            <Field id="wasteFeeEurMonth" label={T("wasteFee")} unit={`€${T("unitPerMonth")}`} step={5} />
-            <Field id="pfandEurMonth" label={T("pfand")} unit={`€${T("unitPerMonth")}`} step={1} />
             <HabitChips section="waste" />
           </Section>
 
@@ -1071,7 +1167,7 @@ export default function ImpactApp() {
             </div>
             {DEVICES.filter((d) => state.devices[d.id]?.owned).map((d) => {
               const s = state.devices[d.id];
-              const setDev = (key: "count" | "ageYears" | "replaceYears" | "priceEur", v: number) =>
+              const setDev = (key: "count" | "ageYears" | "replaceYears", v: number) =>
                 patch((st) => { st.devices[d.id][key] = Math.max(0, v); return st; });
               return (
                 <div key={d.id} style={{ borderTop: "1px dashed var(--line)", padding: "10px 0" }}>
@@ -1079,16 +1175,15 @@ export default function ImpactApp() {
                   <span className="small muted">
                     {d.embodiedKg} kg CO₂e{d.embodiedRange ? ` (${d.embodiedRange})` : ""} ÷ {s.replaceYears} {T("unitYears")}
                     = {fmt(lang, (d.embodiedKg * s.count) / Math.max(1, s.replaceYears))} kg CO₂e{T("unitPerYear")} ·{" "}
-                    {fmt(lang, (d.weightKg * s.count) / Math.max(1, s.replaceYears), 1)} {T("eWaste")}{T("unitPerYear")} ·{" "}
-                    {fmtEur(lang, (s.priceEur * s.count) / Math.max(1, s.replaceYears))}{T("unitPerYear")}
+                    {fmt(lang, (d.weightKg * s.count) / Math.max(1, s.replaceYears), 1)} {T("eWaste")}{T("unitPerYear")}
                   </span>
-                  {([["count", T("devCount")], ["ageYears", T("devAge")], ["replaceYears", T("devReplace")], ["priceEur", T("devPrice")]] as const).map(([key, label]) => (
+                  {([["count", T("devCount")], ["ageYears", T("devAge")], ["replaceYears", T("devReplace")]] as const).map(([key, label]) => (
                     <div className="field" key={key}>
                       <label>{label}</label>
                       <div className="stepper">
-                        <button type="button" onClick={() => setDev(key, s[key] - (key === "priceEur" ? 50 : 1))}>−</button>
+                        <button type="button" onClick={() => setDev(key, s[key] - 1)}>−</button>
                         <input type="number" value={s[key]} onChange={(e) => setDev(key, parseFloat(e.target.value) || 0)} />
-                        <button type="button" onClick={() => setDev(key, s[key] + (key === "priceEur" ? 50 : 1))}>+</button>
+                        <button type="button" onClick={() => setDev(key, s[key] + 1)}>+</button>
                       </div>
                     </div>
                   ))}
@@ -1099,26 +1194,31 @@ export default function ImpactApp() {
 
           <Section id="purchases" title={T("secPurchases")} cat="purchases">
             <p className="muted">{T("purchasesIntro")}</p>
-            <Field id="clothesItems" label={T("clothes")} unit={T("unitPerYear")} step={5} />
-            <Field id="electronicsItems" label={T("electronics")} unit={T("unitPerYear")} />
-            <Field id="furnitureItems" label={T("furniture")} unit={T("unitPerYear")} />
-            <Field id="otherItems" label={T("otherGoods")} unit={T("unitPerYear")} step={5} />
-            <Field id="purchasesEurMonth" label={T("purchasesSpend")} unit={`€${T("unitPerMonth")}`} step={10} />
-            <p className="small muted">
-              {T("destatisNote")}
-            </p>
-            <Field id="petsEurMonth" label={T("petsSpend")} unit={`€${T("unitPerMonth")}`} step={5} />
-            <Field id="petsKgYear" label={T("petsKg")} unit={`kg${T("unitPerYear")}`} step={1} />
-            <Field id="secondHomeEurMonth" label={T("secondHomeSpend")} unit={`€${T("unitPerMonth")}`} step={10} />
-            <Field id="secondHomeKwh" label={T("secondHomeKwh")} unit={`kWh${T("unitPerYear")}`} step={100} />
+            <Field id="clothesItems" label={T("clothes")} unit={T("unitPerYear")} step={5} hint={T("clothesHint")} />
+            <Field id="electronicsItems" label={T("electronics")} unit={T("unitPerYear")} hint={T("electronicsHint")} />
+            <Field id="furnitureItems" label={T("furniture")} unit={T("unitPerYear")} hint={T("furnitureHint")} />
+            <Field id="otherItems" label={T("otherGoods")} unit={T("unitPerYear")} step={5} hint={T("otherHint")} />
+            <p className="info">= <b>{fmt(lang, calc.byCategory.purchases.waste)} kg</b>{T("unitPerYear")} · {T("futureKgNote")}</p>
             <HabitChips section="purchases" />
+          </Section>
+
+          <Section id="pets" title={T("secPets")} cat="pets">
+            <p className="muted">{T("petsIntro")}</p>
+            <Field id="dogs" label={T("dogs")} unit="" />
+            <Field id="cats" label={T("cats")} unit="" />
+            {(i.dogs > 0 || i.cats > 0) ? (
+              <>
+                {i.dogs > 0 && <Field id="petKgPerDogYear" label={T("petKgDog")} unit={`kg${T("unitPerYear")}`} step={5} />}
+                {i.cats > 0 && <Field id="petKgPerCatYear" label={T("petKgCat")} unit={`kg${T("unitPerYear")}`} step={5} />}
+                <p className="info">= <b>{fmt(lang, calc.byCategory.pets.waste)} kg</b> · {T("petsDerived")}</p>
+              </>
+            ) : <p className="info">✓ {T("petsNone")}</p>}
           </Section>
 
           <Section id="work" title={T("secWork")} cat="work">
             <p className="muted">{T("workIntro")}</p>
             <Field id="workCarKm" label={T("workCarKm")} unit={`km${T("unitPerYear")}`} step={500} />
             <Field id="workFlights" label={T("workFlights")} unit={T("unitPerYear")} />
-            <Field id="workEurMonth" label={T("workSpend")} unit={`€${T("unitPerMonth")}`} step={10} />
           </Section>
 
           <div className="card">
@@ -1127,7 +1227,6 @@ export default function ImpactApp() {
             <p>
               {i.solarKwh > 0 && <span className="chip role-reduce">☀ {T("solarChip")} {fmt(lang, i.solarKwh)} kWh</span>}{" "}
               {i.greenTariff && <span className="chip role-reduce">{T("greenTariffChip")}</span>}{" "}
-              {i.pfandEurMonth > 0 && <span className="chip role-reduce">Pfand</span>}
             </p>
           </div>
 
@@ -1151,6 +1250,7 @@ export default function ImpactApp() {
             </div>
           </div>
           <p className="small muted">{T("episodicNote")}</p>
+          <p className="small muted">€ · {T("eurPartialNote")}</p>
 
           <div className="card">
             <h2 className="serif" style={{ marginTop: 0 }}>{T("chartTitle")}</h2>
@@ -1214,14 +1314,15 @@ export default function ImpactApp() {
             .filter((c) => c !== "work")
             .sort((a, b) => {
               const score = (c: CategoryId) => Math.max(
-                calc.byCategory[c].eur / Math.max(1, benchmark.byCategory[c].eur),
-                calc.byCategory[c].co2e / Math.max(1, benchmark.byCategory[c].co2e),
-                calc.byCategory[c].waste / Math.max(1, benchmark.byCategory[c].waste));
+                ...(["eur", "co2e", "waste"] as Register[])
+                  .filter((r) => !(NOT_MODELLED[c] ?? []).includes(r))
+                  .map((r) => (benchmark.byCategory[c][r] > 0
+                    ? calc.byCategory[c][r] / benchmark.byCategory[c][r] : 1)));
               return score(b) - score(a);
             })
             .map((cat, idx) => {
-              const st = stateOf(calc.byCategory[cat], benchmark.byCategory[cat]);
-              const titleKey = { home: "secHome", food: "secFood", mobility: "secMobility", travel: "secTravel", waste: "secWaste", purchases: "secPurchases", devices: "secDevices", work: "secWork" }[cat];
+              const st = stateOf(calc.byCategory[cat], benchmark.byCategory[cat], cat);
+              const titleKey = CAT_TITLE[cat];
               return (
                 <details key={cat} id={`cat-${cat}`} className="section-card"
                   open={openCat ? openCat === cat : idx < 3 && st === "over"}
@@ -1232,7 +1333,7 @@ export default function ImpactApp() {
                       <span className={`chip ${st === "over" ? "badge-over" : st === "good" ? "badge-good" : "badge-in"}`}>
                         {st === "over" ? T("tooMuch") : st === "good" ? T("bravo") : T("inLine")}
                       </span>
-                      {tripleLine(lang, T, calc.byCategory[cat], benchmark.byCategory[cat])}
+                      {tripleLine(lang, T, calc.byCategory[cat], benchmark.byCategory[cat], cat)}
                     </div>
                     <div className="small muted">{T("refContext")}: {refLabel}</div>
                   </summary>
@@ -1247,7 +1348,15 @@ export default function ImpactApp() {
                     ))}
                     <WhyHelper cat={cat} />
                     <h4>🌱 {T("coachReduce")}</h4>
-                    {catActions(state, cat).slice(0, 4).map((a) => <ActionCard key={a.id} a={a} />)}
+                    {(() => {
+                      const acts = catActions(state, cat);
+                      const train = acts.filter(isTrainVariant);
+                      const rest = acts.filter((a) => !isTrainVariant(a)).slice(0, train.length ? 3 : 4);
+                      return (<>
+                        {train.length > 0 && <TrainCard actions={train} variant="report" />}
+                        {rest.map((a) => <ActionCard key={a.id} a={a} />)}
+                      </>);
+                    })()}
                     <h4>🤝 {T("servicesHelp")}</h4>
                     <ul>
                       {servicesFor(state.country).filter((sv) => sv.category === cat).map((sv) => (
@@ -1265,7 +1374,7 @@ export default function ImpactApp() {
 
           <div className="card">
             <h3 style={{ marginTop: 0 }}>{T("secWork")}</h3>
-            {tripleLine(lang, T, calc.work, benchmark.work)}
+            {tripleLine(lang, T, calc.work, benchmark.work, "work")}
             <p className="muted small">{T("workIntro")}</p>
             <WhyHelper cat="work" />
           </div>
@@ -1464,6 +1573,7 @@ export default function ImpactApp() {
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ]}
             />
+            <p className="small muted">€ · {T("eurPartialNote")}</p>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
               <b>{summary.doIt} {T("draftSummaryDo")} · {summary.compensate} {T("draftSummaryComp")}</b>
               {scenarioIds.length > 0 && (
@@ -1478,7 +1588,23 @@ export default function ImpactApp() {
             </div>
             {scenarioIds.length === 0 && <p className="muted">{T("scenarioEmpty")}</p>}
           </div>
-          {allActions.map((a) => <ActionCard key={a.id} a={a} variant="whatif" />)}
+          <StickyScenarioChart series={[
+            { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
+            { id: "scenario", label: T("seriesScenario"), color: "#84cc16", byCategory: scenarioByCat, total: scenarioTotal },
+            { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
+          ]} />
+          {(() => {
+            const train = allActions.filter(isTrainVariant);
+            const rest = allActions.filter((a) => !isTrainVariant(a));
+            const trainAt = allActions.findIndex(isTrainVariant);
+            const before = rest.filter((a) => allActions.indexOf(a) < trainAt);
+            const after = rest.filter((a) => allActions.indexOf(a) > trainAt);
+            return (<>
+              {before.map((a) => <ActionCard key={a.id} a={a} variant="whatif" />)}
+              {train.length > 0 && <TrainCard actions={train} variant="whatif" />}
+              {after.map((a) => <ActionCard key={a.id} a={a} variant="whatif" />)}
+            </>);
+          })()}
           {alreadyDone(state).map((d) => (
             <p key={d} className="info">✓ {d.startsWith("habit:") ? `${T("alreadyDoneShort")}: ${T(`habit_${d.slice(6)}`)}` : T(ALREADY_DONE_KEYS[d] ?? d)}</p>
           ))}

@@ -38,6 +38,7 @@ export type CategoryId =
   | "travel"
   | "waste"
   | "purchases"
+  | "pets"
   | "devices"
   | "work";
 
@@ -59,7 +60,6 @@ export interface DeviceState {
   count: number;
   ageYears: number;
   replaceYears: number;
-  priceEur: number;
 }
 
 export interface DeviceDef {
@@ -69,21 +69,20 @@ export interface DeviceDef {
   embodiedRange?: string;
   weightKg: number;
   defaultReplaceYears: number;
-  defaultPriceEur: number;
 }
 
 export const DEVICES: DeviceDef[] = [
-  { id: "phone", embodiedKg: 57, weightKg: 0.2, defaultReplaceYears: 3, defaultPriceEur: 500 },
-  { id: "tablet", embodiedKg: 62, weightKg: 0.5, defaultReplaceYears: 5, defaultPriceEur: 400 },
-  { id: "laptop", embodiedKg: 151, weightKg: 2, defaultReplaceYears: 6, defaultPriceEur: 900 },
-  { id: "tv", embodiedKg: 770, weightKg: 15, defaultReplaceYears: 9, defaultPriceEur: 700 },
-  { id: "fridge", embodiedKg: 200, weightKg: 60, defaultReplaceYears: 15, defaultPriceEur: 700 },
-  { id: "washer", embodiedKg: 262, embodiedRange: "250–275", weightKg: 65, defaultReplaceYears: 12, defaultPriceEur: 600 },
-  { id: "dishwasher", embodiedKg: 205, embodiedRange: "190–220", weightKg: 45, defaultReplaceYears: 12, defaultPriceEur: 550 },
-  { id: "dryer", embodiedKg: 245, embodiedRange: "230–260", weightKg: 50, defaultReplaceYears: 12, defaultPriceEur: 550 },
-  { id: "oven", embodiedKg: 160, weightKg: 45, defaultReplaceYears: 15, defaultPriceEur: 600 },
-  { id: "vacuum", embodiedKg: 40, weightKg: 6, defaultReplaceYears: 10, defaultPriceEur: 200 },
-  { id: "console", embodiedKg: 70, weightKg: 4, defaultReplaceYears: 7, defaultPriceEur: 450 },
+  { id: "phone", embodiedKg: 57, weightKg: 0.2, defaultReplaceYears: 3 },
+  { id: "tablet", embodiedKg: 62, weightKg: 0.5, defaultReplaceYears: 5 },
+  { id: "laptop", embodiedKg: 151, weightKg: 2, defaultReplaceYears: 6 },
+  { id: "tv", embodiedKg: 770, weightKg: 15, defaultReplaceYears: 9 },
+  { id: "fridge", embodiedKg: 200, weightKg: 60, defaultReplaceYears: 15 },
+  { id: "washer", embodiedKg: 262, embodiedRange: "250–275", weightKg: 65, defaultReplaceYears: 12 },
+  { id: "dishwasher", embodiedKg: 205, embodiedRange: "190–220", weightKg: 45, defaultReplaceYears: 12 },
+  { id: "dryer", embodiedKg: 245, embodiedRange: "230–260", weightKg: 50, defaultReplaceYears: 12 },
+  { id: "oven", embodiedKg: 160, weightKg: 45, defaultReplaceYears: 15 },
+  { id: "vacuum", embodiedKg: 40, weightKg: 6, defaultReplaceYears: 10 },
+  { id: "console", embodiedKg: 70, weightKg: 4, defaultReplaceYears: 7 },
 ];
 
 /** All numeric scan inputs. Household totals unless the field says per-person. */
@@ -107,7 +106,6 @@ export interface Inputs {
   eggsWeek: number;
   breadKgWeek: number;
   legumesKgWeek: number;
-  foodSpendEurMonth: number;
   // Mobility (household / year)
   /** How many cars the household owns: 0, 1, 2 (= 2 or more). Asked first. */
   carsCount: number;
@@ -116,17 +114,14 @@ export interface Inputs {
   secondCarKm: number;
   /** Occasional rental / car-sharing / taxi km per year (mainly 0-car homes). */
   rentalCarKm: number;
-  rentalCarEurYear: number;
   /** Editable assumption: below this km/year, car sharing may beat owning. */
   carShareThresholdKm: number;
   /** Editable car-sharing tariff €/km; 0 = not modelled. DE preset: MILES from-price. */
   carShareEurKm: number;
   carFuel: "petrol" | "diesel" | "electric" | "hybrid";
-  carCostEurMonth: number;
   transitTripKm: number; // round trip, per person
   transitDaysYear: number;
   transitPeople: number;
-  transitCostEurMonth: number;
   // Travel (trips / year)
   tripsNational: number;
   tripsContinental: number;
@@ -138,9 +133,6 @@ export interface Inputs {
   kmNational: number; // round-trip km per person, editable assumption
   kmContinental: number;
   kmIntercontinental: number;
-  costNationalEur: number; // per person
-  costContinentalEur: number;
-  costIntercontinentalEur: number;
   hotelNights: number;
   hotelStars: number;
   // Waste (bags / week × kg per bag, whole household)
@@ -156,24 +148,28 @@ export interface Inputs {
   kgBagPaper: number;
   bagsMetal: number;
   kgBagMetal: number;
-  wasteFeeEurMonth: number;
-  pfandEurMonth: number;
-  // Purchases (items / year, household) + pets + second home
+  // Purchases (items / year, whole household)
   clothesItems: number;
   electronicsItems: number;
   furnitureItems: number;
   otherItems: number;
-  purchasesEurMonth: number;
-  petsEurMonth: number;
-  petsKgYear: number;
-  secondHomeEurMonth: number;
+  /** Second home lives under Home & energy, behind a yes/no gate. */
+  hasSecondHome: boolean;
   secondHomeKwh: number;
+  // Pets — gate first: how many dogs / cats? Zero = no further fields.
+  dogs: number;
+  cats: number;
+  /** Declared, editable assumption: food+litter kg per animal per year. */
+  petKgPerDogYear: number;
+  petKgPerCatYear: number;
   // Work/school separate account
   workCarKm: number;
   workFlights: number;
-  workEurMonth: number;
   // Coach helpers
-  standbyWatts: number;
+  /** How many little lights / devices stay in standby overnight (countable). */
+  standbyCount: number;
+  /** Declared, editable assumption: watts per standby device. */
+  standbyWattsEach: number;
   washCyclesWeek: number;
   /** Declared indoor temperature °C — thermostat action only above 20. */
   indoorTempC: number;
@@ -243,7 +239,6 @@ export function defaultDevices(): Record<string, DeviceState> {
       count: d.id === "phone" ? 2 : 1,
       ageYears: 3,
       replaceYears: d.defaultReplaceYears,
-      priceEur: d.defaultPriceEur,
     };
   }
   return out;
@@ -270,20 +265,16 @@ export function presetInputs(country: Country): Inputs {
     eggsWeek: 10,
     breadKgWeek: 2.5,
     legumesKgWeek: 0.5,
-    foodSpendEurMonth: de ? 590 : 580,
     carsCount: 1,
     carKm: de ? 11000 : 9000,
     secondCarKm: 0,
     rentalCarKm: 0,
-    rentalCarEurYear: 0,
     carShareThresholdKm: 5000,
     carShareEurKm: de ? 0.79 : 0,
     carFuel: "petrol",
-    carCostEurMonth: 240,
     transitTripKm: 10,
     transitDaysYear: 100,
     transitPeople: 2,
-    transitCostEurMonth: 90,
     tripsNational: 2,
     tripsContinental: 1,
     tripsIntercontinental: 0,
@@ -294,9 +285,6 @@ export function presetInputs(country: Country): Inputs {
     kmNational: 800,
     kmContinental: 2400,
     kmIntercontinental: 13000,
-    costNationalEur: 70,
-    costContinentalEur: 220,
-    costIntercontinentalEur: 750,
     hotelNights: 6,
     hotelStars: 3,
     bagsResidual: 1,
@@ -311,21 +299,20 @@ export function presetInputs(country: Country): Inputs {
     kgBagPaper: 4,
     bagsMetal: 0.25,
     kgBagMetal: 1.5,
-    wasteFeeEurMonth: 28,
-    pfandEurMonth: de ? 12 : 0,
     clothesItems: 114,
     electronicsItems: 12,
     furnitureItems: 13,
     otherItems: 48,
-    purchasesEurMonth: de ? 465 : 360,
-    petsEurMonth: de ? 45 : 0,
-    petsKgYear: de ? 4 : 0,
-    secondHomeEurMonth: de ? 0 : 180,
-    secondHomeKwh: de ? 0 : 3300,
+    hasSecondHome: false,
+    secondHomeKwh: 0,
+    dogs: 0,
+    cats: 0,
+    petKgPerDogYear: 120,
+    petKgPerCatYear: 75,
     workCarKm: 3000,
     workFlights: 0,
-    workEurMonth: 50,
-    standbyWatts: 25,
+    standbyCount: 8,
+    standbyWattsEach: 3,
     washCyclesWeek: 4,
     oldBulbs: 4,
     tgtgBagsWeek: 0,
@@ -435,9 +422,9 @@ export const FACTORS: FactorNote[] = [
   },
   {
     id: "purchases-ref",
-    value: "Reference purchases anchored to Destatis LWR 2024 (family of 4: clothes/shoes €225/mo + furnishing/appliances €240/mo)",
+    value: "Clothes preset 114 items/yr for 3 people = 38/person at 0.5 kg/item ≈ 19 kg textiles/person (EEA 2022 EU average bought). € for purchases/pets/devices/travel/mobility/food/waste: not modelled — no spend inputs asked.",
     source: "Destatis Laufende Wirtschaftsrechnungen 2024; ISTAT for Italy",
-    perimeter: "Goods only; services inside leisure/info categories are not dumped into purchases (no double count with travel/digital).",
+    perimeter: "Items × declared kg/item = future waste. Embodied CO2e of generic goods: no solid factor, declared gap.",
     url: "https://www.destatis.de/DE/Themen/Gesellschaft-Umwelt/Einkommen-Konsum-Lebensbedingungen/Konsumausgaben-Lebenshaltungskosten/Tabellen/privater-konsum-haushaltsgroesse-lwr.html",
   },
   {
@@ -463,8 +450,8 @@ export const FACTORS: FactorNote[] = [
   },
   {
     id: "compensation-prices",
-    value: "atmosfair €30/t CO₂; Ecologi avoidance €11.20/t, removals €190.50/t, tree €0.80; CleanHub $0.55/lb plastic",
-    source: "Provider public pages, verified 2026-12-28",
+    value: "atmosfair €30/t CO₂; Ecologi avoidance €11.20/t, removals €190.50/t, tree €0.80; CleanHub $0.50/lb plastic",
+    source: "Provider public pages, verified 2026-12-29",
     perimeter: "Estimate until provider checkout. Contributions never subtracted from footprint.",
     url: "https://www.atmosfair.de/en/",
   },
@@ -494,12 +481,20 @@ export function deviceAmortised(def: DeviceDef, s: DeviceState): Triple & { repl
     return { ...zeroTriple(), replacementsYear: 0 };
   const perYear = s.count / s.replaceYears;
   return {
-    eur: (s.priceEur * s.count) / s.replaceYears,
+    eur: 0, // price not asked: € register not modelled for devices
     co2e: (def.embodiedKg * s.count) / s.replaceYears,
     waste: (def.weightKg * s.count) / s.replaceYears,
     replacementsYear: perYear,
   };
 }
+
+/** Derived standby watts from countable devices × declared W each. */
+export const standbyWatts = (i: Inputs): number =>
+  Math.max(0, i.standbyCount ?? 0) * Math.max(0, i.standbyWattsEach ?? 3);
+/** Pet food+litter kg/year from counts × declared kg per animal. */
+export const petsKgYear = (i: Inputs): number =>
+  Math.max(0, i.dogs ?? 0) * Math.max(0, i.petKgPerDogYear ?? 120) +
+  Math.max(0, i.cats ?? 0) * Math.max(0, i.petKgPerCatYear ?? 75);
 
 export const MODE_FACTOR: Record<TravelMode, number> = {
   flight: 0.15 * 1.7, // CO₂e incl. non-CO₂; CO₂ part tracked separately below
@@ -517,7 +512,6 @@ export interface CalcResult {
   flightNonCo2: number;
   futureWasteKg: number; // purchases + devices, distinct from bags
   bagsWasteKg: number;
-  purchasesBreakdownEur: { clothes: number; home: number; other: number };
 }
 
 export const ITEM_KG = { clothes: 0.5, electronics: 5, furniture: 8, other: 0.5 };
@@ -537,16 +531,18 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   const f = foodFactors(country);
   const by: Record<CategoryId, Triple> = {
     home: zeroTriple(), food: zeroTriple(), mobility: zeroTriple(), travel: zeroTriple(),
-    waste: zeroTriple(), purchases: zeroTriple(), devices: zeroTriple(), work: zeroTriple(),
+    waste: zeroTriple(), purchases: zeroTriple(), pets: zeroTriple(), devices: zeroTriple(), work: zeroTriple(),
   };
 
   // Home
   const gridKwh = Math.max(0, i.electricityKwh - i.solarKwh);
   const gridFactor = i.greenTariff ? GREEN_TARIFF_FACTOR : GRID_FACTOR[country];
   const heatFactor = HEAT_FACTOR[i.heatingFuel];
+  const secondKwh = i.hasSecondHome ? Math.max(0, i.secondHomeKwh) : 0;
   by.home = {
-    eur: i.electricityKwh * i.electricityEurPerKwh + i.heatingKwh * i.heatingEurPerKwh,
-    co2e: gridKwh * gridFactor + i.heatingKwh * heatFactor,
+    eur: i.electricityKwh * i.electricityEurPerKwh + i.heatingKwh * i.heatingEurPerKwh
+      + secondKwh * i.electricityEurPerKwh,
+    co2e: gridKwh * gridFactor + i.heatingKwh * heatFactor + secondKwh * gridFactor,
     waste: 0,
   };
 
@@ -556,15 +552,14 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
     (i.beefKgWeek * f.beef + i.porkKgWeek * f.pork + i.poultryKgWeek * f.poultry +
       i.cheeseKgWeek * f.cheese + i.milkLWeek * f.milk + (i.eggsWeek * 0.06) * f.eggs +
       i.breadKgWeek * f.bread + i.legumesKgWeek * f.legumes);
-  by.food = { eur: i.foodSpendEurMonth * 12, co2e: foodCo2, waste: 0 };
+  by.food = { eur: 0, co2e: foodCo2, waste: 0 }; // € not modelled: spend does not help CO2
 
   // Mobility: car vehicle-km once; transit passenger-km summed.
   const carFactor = CAR_FACTOR[i.carFuel];
   const transitPkm = i.transitTripKm * i.transitDaysYear * i.transitPeople;
   const ownCarKm = (i.carsCount ?? 1) > 0 ? i.carKm + ((i.carsCount ?? 1) >= 2 ? (i.secondCarKm ?? 0) : 0) : 0;
   by.mobility = {
-    eur: (((i.carsCount ?? 1) > 0 ? i.carCostEurMonth : 0) + i.transitCostEurMonth) * 12
-      + (i.rentalCarEurYear ?? 0),
+    eur: 0, // € not modelled: ticket/car spend does not help CO2
     // Rental/sharing km at petrol factor 0.19 — declared assumption.
     co2e: ownCarKm * carFactor + (i.rentalCarKm ?? 0) * 0.19 + transitPkm * TRANSIT_FACTOR,
     waste: 0,
@@ -575,14 +570,13 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   let travelEur = 0;
   let flightNonCo2 = 0;
   let flightCo2 = 0;
-  const legs: Array<[number, number, TravelMode, number]> = [
-    [i.tripsNational, i.kmNational, i.modeNational, i.costNationalEur],
-    [i.tripsContinental, i.kmContinental, i.modeContinental, i.costContinentalEur],
-    [i.tripsIntercontinental, i.kmIntercontinental, i.modeIntercontinental, i.costIntercontinentalEur],
+  const legs: Array<[number, number, TravelMode]> = [
+    [i.tripsNational, i.kmNational, i.modeNational],
+    [i.tripsContinental, i.kmContinental, i.modeContinental],
+    [i.tripsIntercontinental, i.kmIntercontinental, i.modeIntercontinental],
   ];
-  for (const [trips, km, mode, cost] of legs) {
+  for (const [trips, km, mode] of legs) {
     const pkm = travelPkm(trips, i.travelPeople, km);
-    travelEur += trips * i.travelPeople * cost;
     if (mode === "car") {
       travelCo2e += trips * km * 0.19; // vehicle-km once
     } else {
@@ -603,7 +597,7 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
     wasteBagKgYear(i.bagsResidual, i.kgBagResidual) + wasteBagKgYear(i.bagsBio, i.kgBagBio) +
     wasteBagKgYear(i.bagsGlass, i.kgBagGlass) + wasteBagKgYear(i.bagsPlastic, i.kgBagPlastic) +
     wasteBagKgYear(i.bagsPaper, i.kgBagPaper) + wasteBagKgYear(i.bagsMetal, i.kgBagMetal);
-  by.waste = { eur: (i.wasteFeeEurMonth - i.pfandEurMonth) * 12, co2e: 0, waste: bagsKg };
+  by.waste = { eur: 0, co2e: 0, waste: bagsKg }; // fee/Pfand € not asked
 
   // Devices first: inventory replaces generic electronics estimate.
   let deviceReplacements = 0;
@@ -619,17 +613,14 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   const genericElectronics = Math.max(0, i.electronicsItems - deviceReplacements);
   const futureKg =
     i.clothesItems * ITEM_KG.clothes + genericElectronics * ITEM_KG.electronics +
-    i.furnitureItems * ITEM_KG.furniture + i.otherItems * ITEM_KG.other +
-    i.petsKgYear;
-  by.purchases = {
-    eur: (i.purchasesEurMonth + i.petsEurMonth + i.secondHomeEurMonth) * 12,
-    co2e: i.secondHomeKwh * gridFactor,
-    waste: futureKg,
-  };
+    i.furnitureItems * ITEM_KG.furniture + i.otherItems * ITEM_KG.other;
+  by.purchases = { eur: 0, co2e: 0, waste: futureKg }; // €/embodied CO2e not modelled, declared
+  // Pets separate: waste kg derived; € and CO2e not modelled (no solid factor).
+  by.pets = { eur: 0, co2e: 0, waste: petsKgYear(i) };
 
   // Work/school separate account — never in household total.
   by.work = {
-    eur: i.workEurMonth * 12,
+    eur: 0,
     co2e: i.workCarKm * carFactor + i.workFlights * 2400 * MODE_FACTOR.flight,
     waste: 0,
   };
@@ -642,17 +633,14 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
     flightCo2 + i.carKm * carFactor * 0.95 +
     (i.heatingFuel === "gas" || i.heatingFuel === "oil" ? i.heatingKwh * heatFactor : 0);
 
-  // Reference-style breakdown of purchases € (Destatis-anchored shares, labelled).
-  const pEur = i.purchasesEurMonth * 12;
   return {
     byCategory: by,
     total,
     work: by.work,
     co2Only,
     flightNonCo2,
-    futureWasteKg: futureKg + by.devices.waste,
+    futureWasteKg: futureKg + by.pets.waste + by.devices.waste,
     bagsWasteKg: bagsKg,
-    purchasesBreakdownEur: { clothes: pEur * 0.36, home: pEur * 0.39, other: pEur * 0.25 },
   };
 }
 
@@ -697,11 +685,8 @@ export function referenceInputs(country: Country, people: number, level: Level):
     eggsWeek: Math.round(base.eggsWeek * perPerson),
     breadKgWeek: base.breadKgWeek * perPerson,
     legumesKgWeek: base.legumesKgWeek * perPerson,
-    foodSpendEurMonth: Math.round(base.foodSpendEurMonth * shared * (0.7 + 0.3 * lf)),
     carsCount: 1,
     carKm: Math.round(base.carKm * (0.75 + 0.25 * lf)),
-    carCostEurMonth: base.carCostEurMonth,
-    transitCostEurMonth: Math.round(base.transitCostEurMonth * shared),
     tripsNational: base.tripsNational,
     tripsContinental: base.tripsContinental,
     tripsIntercontinental: level === "luxus" ? 1 : base.tripsIntercontinental,
@@ -712,16 +697,11 @@ export function referenceInputs(country: Country, people: number, level: Level):
     bagsPlastic: base.bagsPlastic * shared,
     bagsPaper: base.bagsPaper * shared,
     bagsMetal: base.bagsMetal * shared,
-    wasteFeeEurMonth: Math.round(base.wasteFeeEurMonth * shared),
     clothesItems: Math.round(base.clothesItems * perPerson * lf),
     electronicsItems: Math.round(base.electronicsItems * perPerson * lf),
     furnitureItems: Math.round(base.furnitureItems * shared * lf),
     otherItems: Math.round(base.otherItems * perPerson * lf),
-    purchasesEurMonth: Math.round(base.purchasesEurMonth * shared * lf),
-    petsEurMonth: base.petsEurMonth,
-    petsKgYear: base.petsKgYear,
-    secondHomeEurMonth: base.secondHomeEurMonth,
-    secondHomeKwh: base.secondHomeKwh,
+    hasSecondHome: false, secondHomeKwh: 0, dogs: 0, cats: 0,
     washCyclesWeek: Math.round(base.washCyclesWeek * shared),
   };
   return scaled;

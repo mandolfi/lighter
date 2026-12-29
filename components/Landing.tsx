@@ -57,7 +57,7 @@ export default function Landing() {
   };
 
   const T = (k: string) => t(lang, k);
-  const cats = ["catHome", "catFood", "catMobility", "catTravel", "catWaste", "catPurchases", "catDevices", "catWork"];
+  const cats = ["catHome", "catFood", "catMobility", "catTravel", "catWaste", "catPurchases", "catPets", "catDevices", "catWork"];
 
   return (
     <>
