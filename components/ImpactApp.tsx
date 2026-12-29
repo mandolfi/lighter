@@ -16,9 +16,10 @@ import {
   compensationCostKg, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import {
-  STEPS, Step, chooseCompensate, commitScenario, compensationLines, draftSummary,
+  STEPS, Step, addFreeCompensation, chooseCompensate, commitScenario, compensationLines,
+  compensationPresets, compensationTotals, draftSummary, freeCompensationLines,
   includedCompensationLines, migrateDraft, nextCheckpoint, pruneInvalidDraft,
-  setCompensationChoice, toPromiseCompensations, toggleTry,
+  removeFreeCompensation, setCompensationChoice, toPromiseCompensations, toggleTry,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
@@ -77,6 +78,7 @@ function sanitise(parsed: unknown): AppState | null {
     if (!merged.cantDo || typeof merged.cantDo !== "object") merged.cantDo = {};
     if (!merged.contributions || typeof merged.contributions !== "object") merged.contributions = {};
     if (!merged.habits || typeof merged.habits !== "object") merged.habits = {};
+    if (!Array.isArray(merged.freeCompensations)) merged.freeCompensations = [];
     const pr = merged.promise as { actions?: unknown; baselineTotal?: unknown; createdAt?: unknown; deadline?: unknown } | null;
     if (!pr || !Array.isArray(pr.actions) || !pr.baselineTotal
       || typeof pr.createdAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pr.createdAt)
@@ -619,6 +621,10 @@ export default function ImpactApp() {
   const [register, setRegister] = useState<Register>("co2e");
   const [openCat, setOpenCat] = useState<CategoryId | null>(null);
   const [commitNote, setCommitNote] = useState<number | null>(null);
+  const [compKg, setCompKg] = useState<number | null>(null);
+  const [compSource, setCompSource] = useState<string>("residual");
+  const [compPlasticKg, setCompPlasticKg] = useState(50);
+  const [compTrees, setCompTrees] = useState(50);
   const suppressSave = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -716,7 +722,7 @@ export default function ImpactApp() {
   const promise = state.promise;
   const declarePromise = () => {
     const acts = buildActions(state).filter((a) => draftIds.includes(a.id));
-    if (!acts.length) return;
+    if (!acts.length && !includedCompensationLines(state).length) return;
     patch((s) => {
       s.promise = createPromise(
         today,
@@ -732,6 +738,11 @@ export default function ImpactApp() {
   const summary = draftSummary(state);
   const compLines = compensationLines(state);
   const includedComp = includedCompensationLines(state);
+  const freeCompLines = freeCompensationLines(state);
+  const compTotals = compensationTotals(includedComp);
+  const compPresets = compensationPresets(
+    calc.total.co2e, Math.max(0, calc.total.co2e + draftSums.co2e), calc.byCategory.travel.co2e);
+  const compAmount = compKg ?? compPresets[0].kg;
   const promiseEmpty = !promise && draftIds.length === 0 && includedComp.length === 0;
   const scenarioCommitted = draftIds.length > 0 &&
     JSON.stringify([...draftIds].sort()) === JSON.stringify([...scenarioIds].sort());
@@ -1341,13 +1352,20 @@ export default function ImpactApp() {
                 <ul>
                   {(promise?.compensations ?? toPromiseCompensations(includedComp)).map((c) => (
                     <li key={`${c.actionId}:${c.register}`} style={{ marginBottom: 6 }}>
-                      <b>{actionTitle(c.actionId)}</b> — {COMP_PROVIDERS.find((p) => p.id === c.providerId)?.name ?? c.providerId} ·{" "}
-                      {fmt(lang, c.kg)} kg {c.register === "co2e" ? "CO₂e" : ""} ·{" "}
-                      {c.costEur == null ? T("priceOnSite") : `${fmtEur(lang, c.costEur)} (${T("estimate")})`}
+                      <b>{c.source ? T("compSource_" + c.source) : actionTitle(c.actionId)}</b> — {COMP_PROVIDERS.find((p) => p.id === c.providerId)?.name ?? c.providerId} ·{" "}
+                      {fmt(lang, c.kg)} {c.register === "trees" ? T("compSource_trees") : c.register === "co2e" ? "kg CO₂e" : "kg"} ·{" "}
+                      {c.costEur != null ? `${fmtEur(lang, c.costEur)} (${T("estimate")})`
+                        : c.costUsd != null ? `${fmt(lang, c.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}
                     </li>
                   ))}
                 </ul>
               ) : <p className="muted">{T("noComp")}</p>}
+              {includedComp.length > 0 && (
+                <p><b>{T("compTotalLabel")}:</b>{" "}
+                  {compTotals.eur > 0 && <>{fmtEur(lang, compTotals.eur)} ({T("estimate")})</>}
+                  {compTotals.usd > 0 && <> · {fmt(lang, compTotals.usd, 2)} $</>}
+                  {" "}· {fmt(lang, compTotals.co2eKg)} kg CO₂e</p>
+              )}
               <p className="small muted">{T("separateAccount")}</p>
               <table className="src"><tbody>
                 <tr><td>{T("gross")}</td><td>{fmt(lang, calc.total.co2e)} kg CO₂e{T("unitPerYear")}</td></tr>
@@ -1358,7 +1376,7 @@ export default function ImpactApp() {
               <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
                 <button className="btn small ghost" onClick={() => goTab("whatif")}>{T("editInWhatif")}</button>
                 <button className="btn small ghost" onClick={() => goTab("levers")}>{T("editInLevers")}</button>
-                {!promise && draftIds.length > 0 && (
+                {!promise && (draftIds.length > 0 || includedComp.length > 0) && (
                   <button className="btn" onClick={declarePromise}>{T("promiseFix")} →</button>
                 )}
                 {promise && (
@@ -1504,14 +1522,14 @@ export default function ImpactApp() {
                 {T("unitPerYear")} · {T("unitPriceLabel")}:{" "}
                 <b>{line.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, line.eurPerKg * 1000, 2)} €/t`}</b> ·{" "}
                 {T("estCostLabel")}:{" "}
-                <b>{line.costEur == null ? T("priceOnSite") : `${fmtEur(lang, line.costEur)} (${T("estimate")})`}</b>
+                <b>{line.costEur != null ? `${fmtEur(lang, line.costEur)} (${T("estimate")})` : line.costUsd != null ? `${fmt(lang, line.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}</b>
               </p>
               <div className="field">
                 <label>{T("providerLabel")}</label>
                 <div className="stepper">
                   <select value={line.providerId}
                     onChange={(e) => patch((s) => setCompensationChoice(s, line.key, e.target.value, line.included, today))}>
-                    {COMP_PROVIDERS.filter((p) => p.register === line.register).map((p) => (
+                    {COMP_PROVIDERS.filter((p) => p.register === (line.register === "waste" ? "plastic" : line.register)).map((p) => (
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
                   </select>
@@ -1527,7 +1545,128 @@ export default function ImpactApp() {
                 </button>
               </div>
             </div>
-          )) : <p className="muted">{T("leversCompEmpty")}</p>}
+          )) : null}
+          <div className="card">
+            <h4 style={{ marginTop: 0 }}>{T("compFreeTitle")}</h4>
+            <p className="small muted">{T("compFreeSub")}</p>
+            <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {compPresets.map((pr) => (
+                <button key={pr.id} className={`btn small ${compSource === pr.id ? "" : "ghost"}`}
+                  aria-pressed={compSource === pr.id}
+                  onClick={() => { setCompSource(pr.id); setCompKg(pr.kg); }}>
+                  {pr.id === "residual" ? T("compPresetResidual")
+                    : pr.id === "travel" ? T("compPresetTravel")
+                    : T("compSource_" + pr.id)} · {fmt(lang, pr.kg)} kg
+                </button>
+              ))}
+              <button className={`btn small ${compSource === "custom" ? "" : "ghost"}`}
+                aria-pressed={compSource === "custom"}
+                onClick={() => setCompSource("custom")}>{T("compPresetCustom")}</button>
+            </div>
+            <div className="field">
+              <label>{T("compAmountLabel")}</label>
+              <div className="stepper">
+                <button aria-label="-" onClick={() => { setCompSource("custom"); setCompKg(Math.max(0, compAmount - 100)); }}>−</button>
+                <input type="number" min={0} value={Math.round(compAmount)}
+                  onChange={(e) => { setCompSource("custom"); setCompKg(Math.max(0, Number(e.target.value) || 0)); }} />
+                <button aria-label="+" onClick={() => { setCompSource("custom"); setCompKg(compAmount + 100); }}>+</button>
+              </div>
+              <input type="range" min={0} max={Math.max(1000, Math.ceil(calc.total.co2e))}
+                value={Math.min(compAmount, Math.max(1000, Math.ceil(calc.total.co2e)))}
+                onChange={(e) => { setCompSource("custom"); setCompKg(Number(e.target.value)); }}
+                style={{ width: "100%" }} />
+            </div>
+            <div className="grid2">
+              {COMP_PROVIDERS.filter((pr) => pr.register === "co2e").map((pr) => (
+                <div className="svc-card" key={pr.id}>
+                  <h3><a href={pr.url} target="_blank" rel="noreferrer">{pr.name} ↗</a></h3>
+                  <p>{T("compDesc_" + pr.id)}</p>
+                  <p className="small">
+                    {T("unitPriceLabel")}: <b>{pr.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, pr.eurPerKg * 1000, 2)} €/t`}</b>
+                    {" "}· {T("compVerifiedOn")} {pr.verified}
+                    {pr.minNote && <> · {T("compMinimum")}: {T(pr.minNote)}</>}
+                  </p>
+                  <p>{T("estCostLabel")}: <b>{pr.eurPerKg == null ? T("priceOnSite")
+                    : `${fmtEur(lang, compAmount * pr.eurPerKg)} (${T("estimate")})`}</b></p>
+                  <button className="btn small" disabled={compAmount <= 0}
+                    onClick={() => patch((s) => addFreeCompensation(s,
+                      { register: "co2e", providerId: pr.id, quantity: compAmount, source: compSource }, today))}>
+                    {T("compAddToPromise")}
+                  </button>
+                </div>
+              ))}
+              <div className="svc-card">
+                <h3><a href="https://www.cleanhub.com/start-today" target="_blank" rel="noreferrer">CleanHub ↗</a></h3>
+                <p>{T("compDesc_cleanhub")}</p>
+                <div className="field">
+                  <label>{T("compPlasticLabel")}</label>
+                  <div className="stepper">
+                    <button aria-label="-" onClick={() => setCompPlasticKg(Math.max(0, compPlasticKg - 10))}>−</button>
+                    <input type="number" min={0} value={compPlasticKg}
+                      onChange={(e) => setCompPlasticKg(Math.max(0, Number(e.target.value) || 0))} />
+                    <button aria-label="+" onClick={() => setCompPlasticKg(compPlasticKg + 10)}>+</button>
+                  </div>
+                </div>
+                <p className="small">{T("unitPriceLabel")}: <b>0.50 $/lb</b> · {T("compVerifiedOn")} 2026-12-29</p>
+                <p>{T("estCostLabel")}: <b>{fmt(lang, compPlasticKg * 2.20462 * 0.5, 2)} $ ({T("estimate")})</b></p>
+                <button className="btn small" disabled={compPlasticKg <= 0}
+                  onClick={() => patch((s) => addFreeCompensation(s,
+                    { register: "plastic", providerId: "cleanhub", quantity: compPlasticKg, source: "plastic" }, today))}>
+                  {T("compAddToPromise")}
+                </button>
+              </div>
+              <div className="svc-card">
+                <h3><a href="https://docs.ecologi.com/" target="_blank" rel="noreferrer">Ecologi — {T("compSource_trees")} ↗</a></h3>
+                <p>{T("compDesc_ecologiTrees")}</p>
+                <div className="field">
+                  <label>{T("compTreesLabel")}</label>
+                  <div className="stepper">
+                    <button aria-label="-" onClick={() => setCompTrees(Math.max(0, compTrees - 10))}>−</button>
+                    <input type="number" min={0} value={compTrees}
+                      onChange={(e) => setCompTrees(Math.max(0, Number(e.target.value) || 0))} />
+                    <button aria-label="+" onClick={() => setCompTrees(compTrees + 10)}>+</button>
+                  </div>
+                </div>
+                <p className="small">{T("unitPriceLabel")}: <b>0.80 €</b> · {T("compVerifiedOn")} 2026-12-29 · {T("compMinimum")}: {T("compMin_ecologi")}</p>
+                <p>{T("estCostLabel")}: <b>{fmtEur(lang, compTrees * 0.8)} ({T("estimate")})</b></p>
+                <button className="btn small" disabled={compTrees <= 0}
+                  onClick={() => patch((s) => addFreeCompensation(s,
+                    { register: "trees", providerId: "ecologiTrees", quantity: compTrees, source: "trees" }, today))}>
+                  {T("compAddToPromise")}
+                </button>
+              </div>
+            </div>
+            {freeCompLines.length > 0 && (
+              <>
+                <h4>{T("compAddedTitle")}</h4>
+                <ul>
+                  {freeCompLines.map((l) => (
+                    <li key={l.key} style={{ marginBottom: 6 }}>
+                      <b>{T("compSource_" + (l.source ?? "custom"))}</b> — {l.providerName} ·{" "}
+                      {fmt(lang, l.kg)} {l.register === "trees" ? T("compSource_trees") : l.register === "plastic" ? "kg" : "kg CO₂e"} ·{" "}
+                      {l.costEur != null ? `${fmtEur(lang, l.costEur)} (${T("estimate")})`
+                        : l.costUsd != null ? `${fmt(lang, l.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}{" "}
+                      <button className="btn small ghost"
+                        onClick={() => patch((s) => removeFreeCompensation(s, l.freeId!, today))}>
+                        {T("compRemove")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {includedComp.length > 0 && (
+              <p><b>{T("compTotalLabel")}:</b>{" "}
+                {compTotals.eur > 0 && <>{fmtEur(lang, compTotals.eur)} ({T("estimate")})</>}
+                {compTotals.usd > 0 && <> · {fmt(lang, compTotals.usd, 2)} $</>}
+                {" "}· {fmt(lang, compTotals.co2eKg)} kg CO₂e
+                {compTotals.plasticKg > 0 && <> · {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic")}</>}
+                {compTotals.trees > 0 && <> · {fmt(lang, compTotals.trees)} {T("compSource_trees")}</>}
+                <br /><span className="small muted">{T("separateAccount")}</span>
+              </p>
+            )}
+          </div>
+
 
           <h3>💡 {T("leversAdvice")}</h3>
           {(() => {
@@ -1573,7 +1712,7 @@ export default function ImpactApp() {
                 {COMP_PROVIDERS.map((p) => (
                   <tr key={p.id}>
                     <td><a href={p.url} target="_blank" rel="noreferrer">{p.name} ↗</a></td>
-                    <td>{p.register === "waste" ? T("registerWaste") : "CO₂e"}</td><td>{T("compNote_" + p.id)}</td>
+                    <td>{p.register === "co2e" ? "CO₂e" : p.register === "trees" ? T("compSource_trees") : T("compSource_plastic")}</td><td>{T("compNote_" + p.id)}</td>
                   </tr>
                 ))}
               </tbody></table>
@@ -1592,6 +1731,12 @@ export default function ImpactApp() {
           <div className="card">
             <h2 className="serif" style={{ marginTop: 0 }}>{T("checkpointsTitle")}</h2>
             <p className="muted">{T("checkpointsSub")}</p>
+            {(promise?.compensations?.length ?? 0) > 0 && (
+              <p className="small"><b>{T("compCheckpointNote")}</b>{" "}
+                {(promise!.compensations ?? []).map((c) =>
+                  `${COMP_PROVIDERS.find((p) => p.id === c.providerId)?.name ?? c.providerId} ${fmt(lang, c.kg)} ${c.register === "trees" ? T("compSource_trees") : c.register === "co2e" ? "kg CO₂e" : "kg"}`).join(" · ")}
+              </p>
+            )}
             {promise ? (
               <p>
                 {T("promiseFixedOn")} <b>{promise.createdAt}</b> · {T("promiseDeadline")} <b>{promise.deadline}</b>

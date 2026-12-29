@@ -187,6 +187,16 @@ export interface Inputs {
 
 export type TravelMode = "flight" | "train" | "car" | "bus";
 
+export interface FreeCompensation {
+  id: string;
+  register: "co2e" | "plastic" | "trees";
+  providerId: string;
+  /** kg CO2e, kg plastic, or number of trees, per register. */
+  quantity: number;
+  /** Preset origin label key: residual | travel | percent | custom | plastic | trees. */
+  source: string;
+}
+
 export interface AppState {
   lang: Lang;
   country: Country;
@@ -211,6 +221,8 @@ export interface AppState {
   contributions: Record<string, number>;
   /** `${actionId}:${register}` -> chosen compensation provider + include in promise. */
   compensationChoices: Record<string, { providerId: string; included: boolean }>;
+  /** Free-choice compensations from Other levers (separate contributions account). */
+  freeCompensations: FreeCompensation[];
   /** Journey state version: 2 = 6-step flow (draft chosen only in What if…). */
   flowVersion: number;
   /** Habit answers: habitId -> "done" | "todo"; absent = not said yet. */
@@ -340,6 +352,7 @@ export function defaultState(): AppState {
     cantDo: {},
     contributions: {},
     compensationChoices: {},
+    freeCompensations: [],
     flowVersion: 2,
     habits: {},
     checkin: {},

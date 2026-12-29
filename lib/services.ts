@@ -45,8 +45,16 @@ export function servicesFor(country: Country): ServiceDef[] {
       role: "compensate", category: "travel", costKey: "compNote_atmosfair",
     },
     {
-      id: "cleanhub", name: "CleanHub", url: "https://www.cleanhub.com/buy-plastic-credits",
+      id: "cleanhub", name: "CleanHub", url: "https://www.cleanhub.com/start-today",
       role: "compensate", category: "waste", costKey: "compNote_cleanhub",
+    },
+    {
+      id: "ecologi", name: "Ecologi", url: "https://docs.ecologi.com/",
+      role: "compensate", category: "travel", costKey: "compNote_ecologi",
+    },
+    {
+      id: "myclimate", name: "myclimate", url: "https://www.myclimate.org/",
+      role: "compensate", category: "travel", costKey: "compNote_myclimate",
     },
     { id: "vinted", name: "Vinted", url: "https://www.vinted.com/", role: "reduce", category: "purchases" },
     { id: "kleinanzeigen", name: "Kleinanzeigen", url: "https://www.kleinanzeigen.de/", role: "reduce", category: "purchases" },

@@ -7,9 +7,9 @@
  * never edits choices; it reviews and declares. Scan = reality, never
  * written here. Compensations live in a separate account, never subtracted.
  */
-import type { AppState } from "./model";
+import type { AppState, FreeCompensation } from "./model";
 import {
-  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg,
+  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg, compensationCostUsd,
 } from "./actions";
 import {
   PromiseCompensation, checkinDates, modifyPromise,
@@ -20,7 +20,7 @@ export const STEPS: Step[] = ["scan", "report", "whatif", "levers", "promise", "
 
 const clone = (s: AppState): AppState => JSON.parse(JSON.stringify(s)) as AppState;
 
-export type CompRegister = "co2e" | "waste";
+export type CompRegister = "co2e" | "waste" | "plastic" | "trees";
 export const compKey = (actionId: string, register: CompRegister) => `${actionId}:${register}`;
 
 export interface CompensationLine {
@@ -32,13 +32,17 @@ export interface CompensationLine {
   included: boolean;
   eurPerKg: number | null;
   costEur: number | null;
+  costUsd: number | null;
+  source?: string; // free-compensation preset origin
+  freeId?: string; // set for free-choice lines (removable)
   url: string;
   providerName: string;
 }
 
+const providerRegister = (register: CompRegister) => (register === "waste" ? "plastic" : register);
 const defaultProvider = (register: CompRegister) =>
-  COMP_PROVIDERS.find((p) => p.register === register && p.eurPerKg != null)
-  ?? COMP_PROVIDERS.find((p) => p.register === register)!;
+  COMP_PROVIDERS.find((p) => p.register === providerRegister(register) && p.eurPerKg != null)
+  ?? COMP_PROVIDERS.find((p) => p.register === providerRegister(register))!;
 
 /** Residual lines for every action marked "Compensate it", exact kg per register. */
 export function compensationLines(state: AppState): CompensationLine[] {
@@ -54,7 +58,7 @@ export function compensationLines(state: AppState): CompensationLine[] {
       const key = compKey(a.id, register);
       const choice = state.compensationChoices?.[key];
       const provider = COMP_PROVIDERS.find(
-        (p) => p.id === choice?.providerId && p.register === register,
+        (p) => p.id === choice?.providerId && p.register === providerRegister(register),
       ) ?? defaultProvider(register);
       lines.push({
         key, actionId: a.id, register, kg,
@@ -62,6 +66,7 @@ export function compensationLines(state: AppState): CompensationLine[] {
         included: choice ? choice.included : true,
         eurPerKg: provider.eurPerKg,
         costEur: compensationCostKg(provider, kg),
+        costUsd: compensationCostUsd(provider, kg),
         url: provider.url,
         providerName: provider.name,
       });
@@ -70,13 +75,82 @@ export function compensationLines(state: AppState): CompensationLine[] {
   return lines;
 }
 
-export const includedCompensationLines = (state: AppState): CompensationLine[] =>
-  compensationLines(state).filter((l) => l.included);
+/** Free-choice compensation lines from Other levers — always available, no
+ *  "Compensate it" marking required. Separate account, never subtracted. */
+export function freeCompensationLines(state: AppState): CompensationLine[] {
+  return (state.freeCompensations ?? [])
+    .filter((f) => f.quantity > 0)
+    .map((f) => {
+      const provider = COMP_PROVIDERS.find((p) => p.id === f.providerId)
+        ?? defaultProvider(f.register);
+      return {
+        key: `free:${f.id}`, actionId: `free:${f.source}`, register: f.register,
+        kg: f.quantity, providerId: provider.id, included: true,
+        eurPerKg: provider.eurPerKg,
+        costEur: compensationCostKg(provider, f.quantity),
+        costUsd: compensationCostUsd(provider, f.quantity),
+        url: provider.url, providerName: provider.name,
+        source: f.source, freeId: f.id,
+      };
+    });
+}
+
+export const includedCompensationLines = (state: AppState): CompensationLine[] => [
+  ...compensationLines(state).filter((l) => l.included),
+  ...freeCompensationLines(state),
+];
+
+/** Quantity presets from the user's own numbers (kg CO2e/year). Pure, tested. */
+export function compensationPresets(
+  totalCo2e: number, residualCo2e: number, travelCo2e: number,
+): Array<{ id: string; kg: number }> {
+  const r = (n: number) => Math.max(0, Math.round(n));
+  return [
+    { id: "residual", kg: r(residualCo2e) },
+    { id: "travel", kg: r(travelCo2e) },
+    { id: "pct10", kg: r(totalCo2e * 0.1) },
+    { id: "pct25", kg: r(totalCo2e * 0.25) },
+    { id: "pct50", kg: r(totalCo2e * 0.5) },
+    { id: "pct100", kg: r(totalCo2e) },
+  ];
+}
+
+export function addFreeCompensation(
+  state: AppState, free: Omit<FreeCompensation, "id">, today: string,
+): AppState {
+  const s = clone(state);
+  if (!s.freeCompensations) s.freeCompensations = [];
+  if (free.quantity > 0 && COMP_PROVIDERS.some((p) => p.id === free.providerId)) {
+    s.freeCompensations = [...s.freeCompensations,
+      { ...free, id: `${free.providerId}-${s.freeCompensations.length}-${Math.round(free.quantity)}` }];
+  }
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
+export function removeFreeCompensation(state: AppState, freeId: string, today: string): AppState {
+  const s = clone(state);
+  s.freeCompensations = (s.freeCompensations ?? []).filter((f) => f.id !== freeId);
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
+/** Totals of the separate contributions account (EUR and USD kept apart). */
+export function compensationTotals(lines: CompensationLine[]): { eur: number; usd: number; co2eKg: number; plasticKg: number; trees: number } {
+  return {
+    eur: lines.reduce((a, l) => a + (l.costEur ?? 0), 0),
+    usd: lines.reduce((a, l) => a + (l.costUsd ?? 0), 0),
+    co2eKg: lines.filter((l) => l.register === "co2e").reduce((a, l) => a + l.kg, 0),
+    plasticKg: lines.filter((l) => l.register === "plastic" || l.register === "waste").reduce((a, l) => a + l.kg, 0),
+    trees: lines.filter((l) => l.register === "trees").reduce((a, l) => a + l.kg, 0),
+  };
+}
 
 export function toPromiseCompensations(lines: CompensationLine[]): PromiseCompensation[] {
   return lines.map((l) => ({
     actionId: l.actionId, providerId: l.providerId, register: l.register,
-    kg: l.kg, eurPerKg: l.eurPerKg, costEur: l.costEur,
+    kg: l.kg, eurPerKg: l.eurPerKg, costEur: l.costEur, costUsd: l.costUsd,
+    source: l.source,
   }));
 }
 
@@ -221,6 +295,8 @@ export function pruneInvalidDraft(state: AppState): AppState {
   for (const key of Object.keys(s.compensationChoices ?? {})) {
     if (!valid.has(key.split(":")[0])) delete s.compensationChoices[key];
   }
+  s.freeCompensations = (s.freeCompensations ?? []).filter(
+    (f) => f.quantity > 0 && COMP_PROVIDERS.some((p) => p.id === f.providerId));
   return s;
 }
 
@@ -232,6 +308,7 @@ export function pruneInvalidDraft(state: AppState): AppState {
 export function migrateDraft(state: AppState): AppState {
   const s = clone(state);
   if (!s.compensationChoices) s.compensationChoices = {};
+  if (!Array.isArray(s.freeCompensations)) s.freeCompensations = [];
   s.scenarioSelected = [...new Set([...s.scenarioSelected, ...s.planSelected])];
   if ((s.flowVersion ?? 1) >= 2) return pruneInvalidDraft(s);
   const valid = new Set(buildActions(s).map((a) => a.id));

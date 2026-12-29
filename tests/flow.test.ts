@@ -182,3 +182,78 @@ describe("PWA installability", () => {
     expect(svg.toLowerCase()).not.toContain("#c1502e");
   });
 });
+
+import {
+  addFreeCompensation, compensationPresets, compensationTotals,
+  freeCompensationLines, removeFreeCompensation,
+} from "@/lib/flow";
+import { COMP_PROVIDERS } from "@/lib/actions";
+
+describe("Other levers free compensation (always available)", () => {
+  it("works with no actions and nothing marked Compensate it", () => {
+    const s0 = defaultState();
+    expect(s0.planSelected).toEqual([]);
+    expect(Object.keys(s0.cantDo)).toEqual([]);
+    const presets = compensationPresets(7282, 5701, 5058);
+    expect(presets.find((p) => p.id === "residual")!.kg).toBe(5701);
+    expect(presets.find((p) => p.id === "travel")!.kg).toBe(5058);
+    expect(presets.find((p) => p.id === "pct25")!.kg).toBe(1821); // 7282*0.25 rounded
+    expect(presets.find((p) => p.id === "pct100")!.kg).toBe(7282);
+    const s = addFreeCompensation(s0,
+      { register: "co2e", providerId: "atmosfair", quantity: 5701, source: "residual" }, TODAY);
+    const lines = includedCompensationLines(s);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].costEur).toBeCloseTo(5701 * 0.03, 6); // quantity x verified unit price
+    expect(toPromiseCompensations(lines)[0].source).toBe("residual");
+  });
+
+  it("plastic USD and trees EUR are separate registers; totals keep currencies apart", () => {
+    let s = defaultState();
+    s = addFreeCompensation(s, { register: "plastic", providerId: "cleanhub", quantity: 50, source: "plastic" }, TODAY);
+    s = addFreeCompensation(s, { register: "trees", providerId: "ecologiTrees", quantity: 50, source: "trees" }, TODAY);
+    s = addFreeCompensation(s, { register: "co2e", providerId: "ecologiRemovals", quantity: 1000, source: "custom" }, TODAY);
+    const totals = compensationTotals(includedCompensationLines(s));
+    expect(totals.usd).toBeCloseTo(50 * 2.20462 * 0.5, 6);
+    expect(totals.eur).toBeCloseTo(50 * 0.8 + 1000 * 0.1905, 6);
+    expect(totals.plasticKg).toBe(50);
+    expect(totals.trees).toBe(50);
+    expect(totals.co2eKg).toBe(1000);
+    const free = freeCompensationLines(s);
+    s = removeFreeCompensation(s, free[0].freeId!, TODAY);
+    expect(freeCompensationLines(s)).toHaveLength(2);
+  });
+
+  it("compensations never change the footprint or the promise projection", () => {
+    const s0 = defaultState();
+    const before = calculate(s0.country, s0.inputs, s0.devices).total;
+    const s = addFreeCompensation(s0,
+      { register: "co2e", providerId: "ecologi", quantity: 5000, source: "pct100" }, TODAY);
+    expect(calculate(s.country, s.inputs, s.devices).total).toEqual(before);
+    expect(s.inputs).toEqual(s0.inputs);
+    expect(s.promise).toBeNull();
+  });
+
+  it("provider prices are the re-verified 2026-12-29 unit prices", () => {
+    const byId = Object.fromEntries(COMP_PROVIDERS.map((p) => [p.id, p]));
+    expect(byId.atmosfair.eurPerKg).toBe(0.03);
+    expect(byId.ecologi.eurPerKg).toBe(0.0112);
+    expect(byId.ecologiRemovals.eurPerKg).toBe(0.1905);
+    expect(byId.ecologiTrees.eurPerKg).toBe(0.8);
+    expect(byId.cleanhub.usdPerLb).toBe(0.5);
+    expect(byId.myclimate.eurPerKg).toBeNull();
+    for (const p of COMP_PROVIDERS) expect(p.verified).toBe("2026-12-29");
+  });
+
+  it("migration keeps free compensations and drops invalid ones", () => {
+    const s = defaultState();
+    s.freeCompensations = [
+      { id: "a", register: "co2e", providerId: "atmosfair", quantity: 100, source: "custom" },
+      { id: "b", register: "co2e", providerId: "nope", quantity: 100, source: "custom" },
+    ];
+    const m = migrateDraft(s);
+    expect(m.freeCompensations.map((f) => f.id)).toEqual(["a"]);
+    const legacy = defaultState();
+    delete (legacy as Partial<typeof legacy>).freeCompensations;
+    expect(migrateDraft(legacy).freeCompensations).toEqual([]);
+  });
+});

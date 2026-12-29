@@ -30,7 +30,9 @@ export interface PromiseHistoryEntry {
 export interface PromiseCompensation {
   actionId: string;
   providerId: string;
-  register: "co2e" | "waste";
+  register: "co2e" | "waste" | "plastic" | "trees";
+  source?: string; // free-compensation preset origin, when not an action residual
+  costUsd?: number | null;
   kg: number;
   eurPerKg: number | null; // verified unit price, null = price on site
   costEur: number | null;

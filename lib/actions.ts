@@ -440,25 +440,36 @@ export function planSums(state: AppState, selectedIds: string[]): Triple {
   return sum;
 }
 
-/** Compensation providers with verified unit prices (2026-12-28). */
+/** Compensation providers, unit prices re-verified on primary pages 2026-12-29. */
 export interface CompProvider {
   id: string;
   name: string;
-  register: "co2e" | "waste";
-  eurPerKg: number | null; // null = price on site, never invented
+  register: "co2e" | "waste" | "plastic" | "trees";
+  /** EUR per kg (co2e/plastic) or per tree; null = price on site / USD, never invented. */
+  eurPerKg: number | null;
+  usdPerLb?: number; // CleanHub plastic, priced in USD per pound
+  minNote?: string; // i18n key for minimum, when one exists
+  verified: string; // ISO date the unit price was checked on the provider page
   url: string;
   note: string;
 }
 
 export const COMP_PROVIDERS: CompProvider[] = [
-  { id: "atmosfair", name: "atmosfair", register: "co2e", eurPerKg: 0.03, url: "https://www.atmosfair.de/en/", note: "€30/t CO₂, Gold Standard" },
-  { id: "ecologi", name: "Ecologi avoidance", register: "co2e", eurPerKg: 0.0112, url: "https://ecologi.com/", note: "€11.20/t; removals €190.50/t, tree €0.80" },
-  { id: "myclimate", name: "myclimate", register: "co2e", eurPerKg: null, url: "https://www.myclimate.org/", note: "Price on site" },
-  { id: "cleanhub", name: "CleanHub", register: "waste", eurPerKg: 1.21, url: "https://www.cleanhub.com/buy-plastic-credits", note: "$0.55/lb plastic, TÜV SÜD — waste register only" },
+  { id: "atmosfair", name: "atmosfair", register: "co2e", eurPerKg: 0.03, minNote: "compMin_atmosfair", verified: "2026-12-29", url: "https://www.atmosfair.de/en/faqs/on_co2_calculation/", note: "€30/t CO₂, Gold Standard" },
+  { id: "ecologi", name: "Ecologi — carbon avoidance", register: "co2e", eurPerKg: 0.0112, minNote: "compMin_ecologi", verified: "2026-12-29", url: "https://docs.ecologi.com/", note: "€11.20/t avoidance" },
+  { id: "ecologiRemovals", name: "Ecologi — carbon removals", register: "co2e", eurPerKg: 0.1905, minNote: "compMin_ecologi", verified: "2026-12-29", url: "https://docs.ecologi.com/", note: "€190.50/t removals" },
+  { id: "myclimate", name: "myclimate", register: "co2e", eurPerKg: null, verified: "2026-12-29", url: "https://www.myclimate.org/", note: "Price on site" },
+  { id: "cleanhub", name: "CleanHub", register: "plastic", eurPerKg: null, usdPerLb: 0.5, verified: "2026-12-29", url: "https://www.cleanhub.com/start-today", note: "$0.50/lb plastic — plastic register only" },
+  { id: "ecologiTrees", name: "Ecologi — tree planting", register: "trees", eurPerKg: 0.8, minNote: "compMin_ecologi", verified: "2026-12-29", url: "https://docs.ecologi.com/", note: "€0.80/tree" },
 ];
 
 export function compensationCostKg(provider: CompProvider, kg: number): number | null {
   return provider.eurPerKg == null ? null : kg * provider.eurPerKg;
+}
+
+/** USD cost for lb-priced plastic (1 kg = 2.20462 lb); null when not USD-priced. */
+export function compensationCostUsd(provider: CompProvider, kgPlastic: number): number | null {
+  return provider.usdPerLb == null ? null : kgPlastic * 2.20462 * provider.usdPerLb;
 }
 
 /** Sanity helper used by tests: applying top moves never makes totals negative-absurd. */
