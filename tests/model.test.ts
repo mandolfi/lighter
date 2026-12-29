@@ -28,7 +28,7 @@ describe("core calculations (regression cases)", () => {
     const def = DEVICES.find((d) => d.id === "phone")!;
     const a = deviceAmortised(def, { owned: true, count: 2, ageYears: 1, replaceYears: 3 });
     expect(a.co2e).toBeCloseTo(38);
-    expect(a.eur).toBe(0); // price not asked: € not modelled
+    expect(a.waste).toBeCloseTo(0.2 * 2 / 3, 6);
   });
 
   it("purchases generate future waste kg, distinct from bags", () => {
@@ -52,9 +52,10 @@ describe("core calculations (regression cases)", () => {
   it("reference scales with people and level, purchases reference plausible", () => {
     const ref4 = referenceCalc("DE", 4, "medium");
     const ref4Essential = referenceCalc("DE", 4, "essential");
-    expect(ref4.total.eur).toBeGreaterThan(ref4Essential.total.eur);
-    // Purchases € is not modelled (spend does not help CO2); future kg are.
-    expect(ref4.byCategory.purchases.eur).toBe(0);
+    expect(ref4.total.co2e).toBeGreaterThan(ref4Essential.total.co2e);
+    // No money register anywhere; purchases CO2e not modelled, future kg are.
+    expect(ref4.byCategory.purchases.co2e).toBe(0);
+    expect(Object.keys(ref4.total).sort()).toEqual(["co2e", "waste"]);
     expect(ref4.byCategory.purchases.waste).toBeGreaterThan(100);
   });
 
@@ -74,7 +75,8 @@ describe("coach preconditions & plan", () => {
     expect(buildActions(s).some((a) => a.id === "hotel3")).toBe(false);
     expect(alreadyDone(s)).toContain("hotel3");
     s.inputs.hotelStars = 4;
-    expect(buildActions(s).some((a) => a.id === "hotel3")).toBe(true);
+    // No solid star split: stars never create a saving.
+    expect(buildActions(s).some((a) => a.id === "hotel3")).toBe(false);
   });
 
   it("zero beef / zero car suppress their actions", () => {

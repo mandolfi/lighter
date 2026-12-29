@@ -225,6 +225,18 @@ export function chooseCompensate(state: AppState, action: CoachAction, today: st
   return s;
 }
 
+/**
+ * The scenario is EXACTLY the moves currently tried in What if… — committed
+ * (draft/declared promise) moves are NOT force-included. Bug 2026-12-29:
+ * the UI unioned scenario+plan+promise, so toggling a committed train move
+ * off changed nothing on the chart. Toggling must always move the totals;
+ * "in your promise" is a badge, and re-committing applies the diff.
+ */
+export function scenarioActionIds(state: AppState): string[] {
+  const valid = new Set(buildActions(state).map((a) => a.id));
+  return [...new Set(state.scenarioSelected)].filter((id) => valid.has(id) && !state.cantDo[id]);
+}
+
 /** Try/remove a pure simulation move (never a commitment, never the scan). */
 export function toggleTry(state: AppState, actionId: string): AppState {
   const s = clone(state);
@@ -327,8 +339,8 @@ export function migrateDraft(state: AppState): AppState {
   const s = clone(state);
   if (!s.compensationChoices) s.compensationChoices = {};
   if (!Array.isArray(s.freeCompensations)) s.freeCompensations = [];
-  s.scenarioSelected = [...new Set([...s.scenarioSelected, ...s.planSelected])];
   if ((s.flowVersion ?? 1) >= 2) return pruneInvalidDraft(s);
+  s.scenarioSelected = [...new Set([...s.scenarioSelected, ...s.planSelected])];
   const valid = new Set(buildActions(s).map((a) => a.id));
   if (!s.promise) {
     s.planSelected = [...new Set([

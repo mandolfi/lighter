@@ -253,3 +253,32 @@ table.src td,table.src th{border-bottom:1px solid var(--line);padding:10px 8px;t
 .sticky-chart .comp-row{margin:4px 0}
 .train-card>.action{margin:10px 0}
 @media (max-width:520px){.sticky-chart{top:54px;padding:8px 10px}.sticky-chart .who{min-width:64px;font-size:12px}}
+
+/* Scan visual polish (layout only) */
+details.section-card{border-radius:20px;margin:14px 0;box-shadow:0 6px 20px rgba(23,61,34,.08);border-left:5px solid var(--sec,#1b7a43)}
+details.section-card>summary{padding:16px 18px}
+.sec-head{display:flex;flex-wrap:nowrap;gap:12px;align-items:center}
+.sec-icon{flex:0 0 auto;width:46px;height:46px;border-radius:15px;display:grid;place-items:center}
+.sec-titles{flex:1 1 auto;min-width:0}
+.sec-titles h3{margin:0;font-size:20px;line-height:1.2}
+.sec-ref{margin:6px 0 0 58px}
+.sec-dot{flex:0 0 auto;width:24px;height:24px;border-radius:999px;border:2px solid var(--line);display:grid;place-items:center;font-size:13px;font-weight:900;color:#fff}
+.sec-dot.done{background:var(--sec,#1b7a43);border-color:var(--sec,#1b7a43)}
+.sec-chevron{flex:0 0 auto;color:var(--muted);transition:transform .25s ease;display:grid;place-items:center}
+details.section-card[open] .sec-chevron{transform:rotate(180deg)}
+.sec-body{padding:6px 18px 20px;animation:secIn .28s ease}
+@keyframes secIn{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.sec-body{animation:none}.sec-chevron{transition:none}}
+.scan-progress{display:flex;align-items:center;gap:12px;margin:14px 2px 4px}
+.scan-progress-track{flex:1;height:10px;border-radius:999px;background:var(--paper2);overflow:hidden}
+.scan-progress-track>div{height:100%;border-radius:999px;background:linear-gradient(90deg,#1b7a43,#a3d65c);transition:width .35s ease}
+.stepper button{width:48px;height:48px;border-radius:15px;font-size:20px}
+.stepper input{height:48px;border-radius:15px}
+.stepper select{height:48px;border-radius:15px}
+.field{padding:13px 0}
+.habit-seg{padding:4px;gap:4px}
+.habit-seg button{min-height:44px;padding:10px 18px;border-radius:999px;transition:transform .15s ease}
+.habit-seg button:active{transform:scale(.96)}
+.habit-seg button.on{background:#1b7a43;color:#fff}
+@media (prefers-color-scheme:dark){.habit-seg button.on{background:#57cc6e;color:#0c2013}}
+@media (max-width:480px){.sec-ref{margin-left:0}.sec-icon{width:42px;height:42px;border-radius:13px}.sec-titles h3{font-size:18px}}

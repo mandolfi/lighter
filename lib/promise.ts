@@ -113,7 +113,6 @@ export function createPromise(
 export function promiseTarget(p: PromiseState): { absolute: Triple; pct: Triple } {
   const absolute = zeroTriple();
   for (const a of p.actions) {
-    absolute.eur += Math.abs(Math.min(0, a.effect.eur));
     absolute.co2e += Math.abs(Math.min(0, a.effect.co2e));
     absolute.waste += Math.abs(Math.min(0, a.effect.waste));
   }
@@ -121,7 +120,6 @@ export function promiseTarget(p: PromiseState): { absolute: Triple; pct: Triple 
   return {
     absolute,
     pct: {
-      eur: pctOf(absolute.eur, p.baselineTotal.eur),
       co2e: pctOf(absolute.co2e, p.baselineTotal.co2e),
       waste: pctOf(absolute.waste, p.baselineTotal.waste),
     },
@@ -132,11 +130,10 @@ export function promiseTarget(p: PromiseState): { absolute: Triple; pct: Triple 
 export function promiseProjectedTotal(p: PromiseState): Triple {
   const t = { ...p.baselineTotal };
   for (const a of p.actions) {
-    t.eur += a.effect.eur;
     t.co2e += a.effect.co2e;
     t.waste += a.effect.waste;
   }
-  return { eur: Math.max(0, t.eur), co2e: Math.max(0, t.co2e), waste: Math.max(0, t.waste) };
+  return { co2e: Math.max(0, t.co2e), waste: Math.max(0, t.waste) };
 }
 
 export function promiseProjectedByCategory(p: PromiseState): Record<CategoryId, Triple> {
@@ -144,7 +141,6 @@ export function promiseProjectedByCategory(p: PromiseState): Record<CategoryId, 
   for (const a of p.actions) {
     const c = out[a.category];
     if (!c) continue;
-    c.eur = Math.max(0, c.eur + a.effect.eur);
     c.co2e = Math.max(0, c.co2e + a.effect.co2e);
     c.waste = Math.max(0, c.waste + a.effect.waste);
   }
@@ -186,7 +182,6 @@ export interface PromiseVerdict {
 export function promiseVerdict(p: PromiseState, currentTotal: Triple, today: string): PromiseVerdict {
   const { absolute } = promiseTarget(p);
   const actual: Triple = {
-    eur: p.baselineTotal.eur - currentTotal.eur,
     co2e: p.baselineTotal.co2e - currentTotal.co2e,
     waste: p.baselineTotal.waste - currentTotal.waste,
   };
@@ -198,7 +193,6 @@ export function promiseVerdict(p: PromiseState, currentTotal: Triple, today: str
     promised: absolute,
     actual,
     keptPct: {
-      eur: kept(actual.eur, absolute.eur),
       co2e: kept(actual.co2e, absolute.co2e),
       waste: kept(actual.waste, absolute.waste),
     },

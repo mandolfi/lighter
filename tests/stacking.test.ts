@@ -68,7 +68,6 @@ describe("scenario stacking (sequential marginals)", () => {
     const marginals = marginalEffects(s, ids);
     const total = planSums(s, ids);
     expect(total.co2e).toBeCloseTo(ids.reduce((a, id) => a + marginals.get(id)!.co2e, 0), 5);
-    expect(total.eur).toBeCloseTo(ids.reduce((a, id) => a + marginals.get(id)!.eur, 0), 5);
     expect(total.waste).toBeLessThan(0);
     // night after thermo is smaller than standalone night (sequential heating)
     const nightAlone = buildActions(s).find((a) => a.id === "night")!;
@@ -100,9 +99,9 @@ describe("reference profile derivation (no linear per-person scaling)", () => {
     // 9.8 t/person wider perimeter, declared not comparable 1:1.
     expect(ref.total.co2e).toBeGreaterThan(9000);
     expect(ref.total.co2e).toBeLessThan(12000);
-    // € modelled only from declared tariffs (home energy + hotel nights).
-    expect(ref.total.eur).toBeGreaterThan(2000);
-    expect(ref.total.eur).toBeLessThan(4000);
+    // Exact derivation (hotel country median 13.2): total 11,268 kg.
+    expect(ref.total.co2e).toBeCloseTo(11268, 0);
+    expect(ref.byCategory.travel.co2e).toBeCloseTo(2754, 0);
     // Waste incl. future purchases ~1.6 t vs Destatis 433 kg/person household waste
     expect(ref.total.waste).toBeGreaterThan(1300);
     expect(ref.total.waste).toBeLessThan(1900);

@@ -14,41 +14,19 @@ describe("action preconditions — never re-sell what the scan already says", ()
     expect(ids(defaultState())).not.toContain("hotel3");
   });
 
-  it("hotel downgrade: only stars > 3 with nights; 2/3 stars or 0 nights absent", () => {
+  it("hotel: no star split published, so no hotel3 saving is sold (DE or IT)", () => {
     const s = defaultState();
-    for (const stars of [0, 2, 3]) {
+    for (const stars of [0, 2, 3, 4, 5]) {
       set(s, { hotelStars: stars, hotelNights: 6 });
       expect(ids(s)).not.toContain("hotel3");
     }
-    set(s, { hotelStars: 4, hotelNights: 0 });
-    expect(ids(s)).not.toContain("hotel3");
-    set(s, { hotelStars: 4, hotelNights: 6 });
-    expect(act(s, "hotel3")!.effect).toMatchObject({ eur: -300, co2e: -39 });
-    expect(alreadyDone(s)).not.toContain("hotel3");
-    set(s, { hotelStars: 3, hotelNights: 6 });
-    expect(alreadyDone(s)).toContain("hotel3");
-  });
-
-  it("hotel 5 stars: delta uses 5-star factor, not the 4-star one", () => {
-    const s = defaultState();
+    s.country = "IT"; s.inputs = presetInputs("IT");
     set(s, { hotelStars: 5, hotelNights: 6 });
-    // DE factors 26.1 (5★) − 10.8 (3★) = 15.3 kg/night
-    expect(act(s, "hotel3")!.effect.co2e).toBeCloseTo(-6 * 15.3, 5);
-    expect(act(s, "hotel3")!.derivation.stars).toBe(5);
-  });
-
-  it("hotel Italy: € only, no CO2e pill; steps text matches country", () => {
-    const s = defaultState();
-    s.country = "IT";
-    s.inputs = presetInputs("IT");
-    set(s, { hotelStars: 4, hotelNights: 6 });
-    expect(act(s, "hotel3")!.effect.co2e).toBe(0);
-    expect(act(s, "hotel3")!.effect.eur).toBeLessThan(0);
+    expect(ids(s)).not.toContain("hotel3");
     for (const lang of ["en", "it", "de"] as const) {
-      const de = howSteps(lang, "hotel3", "DE").join(" ");
-      const it = howSteps(lang, "hotel3", "IT").join(" ");
-      expect(de).not.toMatch(/Italy|Italia|Italien/);
-      expect(it).toMatch(/Italy|Italia|Italien/);
+      const steps = howSteps(lang, "hotel3", "DE").join(" ");
+      expect(steps).toMatch(/13[.,]2/);
+      expect(steps).not.toContain("€");
     }
   });
 
@@ -199,8 +177,8 @@ describe("cars: count first, then km (no-car household)", () => {
     s.cantDo = { hotel3: true };
     s.compensationChoices = { "hotel3:co2e": { providerId: "atmosfair", included: true } };
     s.promise = createPromise("2026-12-29",
-      [{ id: "hotel3", category: "travel", effect: { eur: -300, co2e: -39, waste: 0 } }],
-      { eur: 1000, co2e: 1000, waste: 100 }, {} as never, []);
+      [{ id: "hotel3", category: "travel", effect: { co2e: -39, waste: 0 } }],
+      { co2e: 1000, waste: 100 }, {} as never, []);
     const out = pruneInvalidDraft(s);
     expect(out.planSelected).toEqual(["thermo"]);
     expect(out.scenarioSelected).toEqual(["thermo"]);

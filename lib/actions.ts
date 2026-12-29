@@ -43,27 +43,25 @@ export const ACTION_DERIVED = [
 ];
 
 const clone = (s: AppState): AppState => JSON.parse(JSON.stringify(s)) as AppState;
-const neg = (eur: number, co2e: number, waste: number): Triple => ({
-  eur: eur === 0 ? 0 : -eur, co2e: co2e === 0 ? 0 : -co2e, waste: waste === 0 ? 0 : -waste,
+const neg = (co2e: number, waste: number): Triple => ({
+  co2e: co2e === 0 ? 0 : -co2e, waste: waste === 0 ? 0 : -waste,
 });
 
 export interface SwapOption {
   id: string;
   km: number;
-  costEur: number; // per person round trip, from-price / labelled assumption
-  priceBasis: "from" | "assumption";
   munichOnly?: boolean;
 }
 
 export const SWAPS_MUNICH: SwapOption[] = [
-  { id: "alps", km: 800, costEur: 40, priceBasis: "from", munichOnly: true },
-  { id: "venice", km: 1200, costEur: 50, priceBasis: "from", munichOnly: true },
-  { id: "rome", km: 2200, costEur: 110, priceBasis: "from", munichOnly: true },
+  { id: "alps", km: 800, munichOnly: true },
+  { id: "venice", km: 1200, munichOnly: true },
+  { id: "rome", km: 2200, munichOnly: true },
 ];
 export const SWAPS_GENERIC: SwapOption[] = [
-  { id: "near800", km: 800, costEur: 60, priceBasis: "assumption" },
-  { id: "near1600", km: 1600, costEur: 100, priceBasis: "assumption" },
-  { id: "near2400", km: 2400, costEur: 140, priceBasis: "assumption" },
+  { id: "near800", km: 800 },
+  { id: "near1600", km: 1600 },
+  { id: "near2400", km: 2400 },
 ];
 
 export function swapOptions(state: AppState): SwapOption[] {
@@ -107,7 +105,7 @@ export function buildActions(state: AppState): CoachAction[] {
   const push = (a: CoachAction) => {
     const habitId = ACTION_HABITS[a.id];
     if (habitId && state.habits?.[habitId] === "done") return; // already done: no fake saving
-    if (Math.abs(a.effect.eur) > 1 || Math.abs(a.effect.co2e) > 1 || Math.abs(a.effect.waste) > 1) {
+    if (Math.abs(a.effect.co2e) > 1 || Math.abs(a.effect.waste) > 1) {
       out.push(habitId ? { ...a, habitId } : a);
     }
   };
@@ -117,7 +115,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const savedKwh = i.heatingKwh * 0.06; // ~6%/°C UBA/Verbraucherzentrale
     push({
       id: "thermo", category: "home", effort: "easy",
-      effect: neg(savedKwh * i.heatingEurPerKwh, savedKwh * heatFactor, 0),
+      effect: neg(savedKwh * heatFactor, 0),
       enabler: { name: "Verbraucherzentrale Energieberatung", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { kwh: Math.round(savedKwh) },
       apply: (s) => { const n = clone(s); n.inputs.heatingKwh = Math.round(n.inputs.heatingKwh * 0.94); n.inputs.indoorTempC = Math.max(20, (n.inputs.indoorTempC ?? 21) - 1); return n; },
@@ -127,7 +125,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const nightKwh = i.heatingKwh * 0.94 * 0.05; // sequential on remainder, no double count
     push({
       id: "night", category: "home", effort: "easy",
-      effect: neg(nightKwh * i.heatingEurPerKwh, nightKwh * heatFactor, 0),
+      effect: neg(nightKwh * heatFactor, 0),
       enabler: { name: "co2online HeizCheck", url: "https://www.co2online.de/" },
       derivation: { kwh: Math.round(nightKwh) },
       apply: (s) => { const n = clone(s); n.inputs.heatingKwh = Math.round(n.inputs.heatingKwh * 0.95); return n; },
@@ -139,7 +137,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const kwh = Math.min(netElec, ((sbWatts - 5) / 1000) * 16 * 365);
     push({
       id: "standby", category: "home", effort: "easy",
-      effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
+      effect: neg(kwh * gridFactor, 0),
       enabler: { name: "Verbraucherzentrale — Standby", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { watts: Math.round(sbWatts), count: i.standbyCount, kwh: Math.round(kwh) },
       apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.standbyCount = Math.min(n.inputs.standbyCount, 2); return n; },
@@ -150,7 +148,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const kwh = Math.min(netElec, 0.74 * ((i.washTempC ?? 60) - 30) / 30 * i.washCyclesWeek * 52);
     push({
       id: "wash30", category: "home", effort: "easy",
-      effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
+      effect: neg(kwh * gridFactor, 0),
       enabler: { name: "UBA — Waschen", url: "https://www.umweltbundesamt.de/" },
       derivation: { cycles: i.washCyclesWeek, fromTemp: i.washTempC ?? 60, kwh: Math.round(kwh) },
       apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.washTempC = 30; return n; },
@@ -160,7 +158,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const kwh = Math.min(netElec, i.oldBulbs * 3 * 365 * 0.052);
     push({
       id: "led", category: "home", effort: "easy",
-      effect: neg(kwh * i.electricityEurPerKwh, kwh * gridFactor, 0),
+      effect: neg(kwh * gridFactor, 0),
       enabler: { name: "Verbraucherzentrale — LED", url: "https://www.verbraucherzentrale.de/wissen/energie" },
       derivation: { bulbs: i.oldBulbs, kwh: Math.round(kwh) },
       apply: (s) => { const n = clone(s); n.inputs.electricityKwh = Math.max(0, n.inputs.electricityKwh - Math.round(kwh)); n.inputs.oldBulbs = 0; return n; },
@@ -173,7 +171,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const f = foodFactors(state.country);
     push({
       id: "beef", category: "food", effort: "medium",
-      effect: neg(0, beefSavingKgYear(state.country, cut), 0),
+      effect: neg(beefSavingKgYear(state.country, cut), 0),
       enabler: { name: "Too Good To Go", url: "https://www.toogoodtogo.com/" },
       derivation: { cut, kgYear: Math.round(cut * 52), beefFactor: f.beef, legumeFactor: f.legumes },
       apply: (s) => { const n = clone(s); n.inputs.beefKgWeek = Math.max(0, n.inputs.beefKgWeek - cut); n.inputs.legumesKgWeek += cut; return n; },
@@ -184,7 +182,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const bags = Math.min(1, i.foodWasteKgWeek);
     push({
       id: "tgtg", category: "food", effort: "easy",
-      effect: neg(bags * 52 * (12 - 4), bags * 52 * 2.7, 0),
+      effect: neg(bags * 52 * 2.7, 0),
       enabler: { name: "Too Good To Go", url: "https://www.toogoodtogo.com/" },
       derivation: { bags, kgFood: bags * 52 },
       apply: (s) => { const n = clone(s); n.inputs.tgtgBagsWeek = bags; return n; },
@@ -199,7 +197,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const carFactor = CAR_FACTOR[i.carFuel];
     push({
       id: "carShift", category: "mobility", effort: "medium",
-      effect: neg(0, shift * (carFactor - TRAIN_PKM), 0),
+      effect: neg(shift * (carFactor - TRAIN_PKM), 0),
       enabler: { name: state.country === "DE" ? "Deutschlandticket / DB" : "Trenitalia", url: state.country === "DE" ? "https://www.bahn.de/" : "https://www.trenitalia.com/" },
       derivation: { km: shift },
       apply: (s) => { const n = clone(s); n.inputs.carKm = Math.max(0, n.inputs.carKm - shift); return n; },
@@ -208,20 +206,16 @@ export function buildActions(state: AppState): CoachAction[] {
 
   if ((cars >= 2) || (cars === 1 && ownKm > 0 && ownKm < (i.carShareThresholdKm ?? 5000))) {
     const sharedKm = cars >= 2 ? (i.secondCarKm ?? 0) : ownKm;
-    // € not modelled: owning costs are not asked (they do not help CO2);
-    // sharing cost = km x declared tariff shown in derivation. CO2e not
-    // modelled (same km driven; embodied saving has no solid factor).
-    const tariff = i.carShareEurKm ?? 0;
-    const eurSaving = 0;
+    // CO2e not modelled (same km driven; embodied saving of one car less
+    // has no solid factor here) — qualitative move, declared as such.
     out.push({
       id: "carShare", category: "mobility", effort: "medium",
-      effect: neg(eurSaving, 0, 0),
+      effect: neg(0, 0),
       enabler: state.country === "DE"
         ? { name: "MILES Carsharing", url: "https://miles-mobility.com/" }
         : { name: "Enjoy (Enilive)", url: "https://enjoy.eni.com/" },
       derivation: {
         cars, km: sharedKm, threshold: i.carShareThresholdKm ?? 5000,
-        sharingCost: Math.round(sharedKm * tariff), tariff,
       },
       apply: (st) => {
         const n = clone(st);
@@ -246,18 +240,16 @@ export function buildActions(state: AppState): CoachAction[] {
   if (src) {
     for (const opt of swapOptions(state)) {
       const km = state.swapChoice === opt.id && state.swapKm != null ? state.swapKm : opt.km;
-      const cost = state.swapChoice === opt.id && state.swapCostEur != null ? state.swapCostEur : opt.costEur;
       if (km >= src.km * 0.95) continue;
       const people = i.travelPeople;
       const co2Saving = src.mode === "car"
         ? src.km * 0.19 - people * km * TRAIN_PKM
         : people * (src.km * legFactor(src.mode) - km * TRAIN_PKM);
-      const eurSaving = 0; // travel € not modelled: cost/person not asked
       push({
         id: `swap-${opt.id}`, category: "travel", effort: "medium", altGroup: "travelAlt",
-        effect: neg(eurSaving, co2Saving, 0),
+        effect: neg(co2Saving, 0),
         enabler: { name: "ÖBB Nightjet / Interrail", url: "https://www.nightjet.com/" },
-        derivation: { km, cost, srcKm: src.km, people, basis: opt.priceBasis },
+        derivation: { km, srcKm: src.km, people },
         apply: (s) => {
           const n = clone(s);
           // Move one trip from source leg to a nearer train trip (national/continental bucket by km)
@@ -275,10 +267,9 @@ export function buildActions(state: AppState): CoachAction[] {
       const co2Saving = src.mode === "car"
         ? 0.5 * src.km * 0.19
         : 0.5 * i.travelPeople * src.km * legFactor(src.mode);
-      const eurSaving = 0;
       push({
         id: "freq", category: "travel", effort: "hard", altGroup: "travelAlt",
-        effect: neg(eurSaving, co2Saving, 0),
+        effect: neg(co2Saving, 0),
         enabler: { name: "Interrail Global Pass", url: "https://www.interrail.eu/" },
         derivation: { people: i.travelPeople },
         apply: (s) => {
@@ -296,7 +287,7 @@ export function buildActions(state: AppState): CoachAction[] {
       const co2Saving = src.trips * i.travelPeople * src.km * (FLIGHT_CO2E_PKM - TRAIN_PKM);
       push({
         id: "flightTrain", category: "travel", effort: "medium", altGroup: "travelAlt",
-        effect: neg(0, co2Saving, 0),
+        effect: neg(co2Saving, 0),
         enabler: { name: "DB / Omio", url: "https://www.omio.com/" },
         derivation: { km: src.km },
         apply: (s) => {
@@ -309,11 +300,10 @@ export function buildActions(state: AppState): CoachAction[] {
     }
   }
   if (i.hotelStars > 3 && i.hotelNights > 0) {
-    const eurSaving = i.hotelNights * (160 - 110);
     const co2Saving = i.hotelNights * (hotelFactorFor(state.country, i.hotelStars) - hotelFactorFor(state.country, 3));
     push({
       id: "hotel3", category: "travel", effort: "easy",
-      effect: neg(eurSaving, co2Saving, 0),
+      effect: neg(co2Saving, 0),
       enabler: { name: "HomeExchange", url: "https://www.homeexchange.com/" },
       derivation: { nights: i.hotelNights, stars: i.hotelStars },
       apply: (s) => { const n = clone(s); n.inputs.hotelStars = 3; return n; },
@@ -325,7 +315,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const cut = Math.min(0.5, i.bagsResidual);
     push({
       id: "residualBag", category: "waste", effort: "medium",
-      effect: neg(0, 0, cut * i.kgBagResidual * 52),
+      effect: neg(0, cut * i.kgBagResidual * 52),
       enabler: { name: "Pfand / compost", url: "https://www.verbraucherzentrale.de/" },
       derivation: { cut, kgBag: i.kgBagResidual },
       apply: (s) => { const n = clone(s); n.inputs.bagsResidual = Math.max(0, n.inputs.bagsResidual - cut); return n; },
@@ -335,11 +325,10 @@ export function buildActions(state: AppState): CoachAction[] {
   /* Purchases: buy 10% fewer new things */
   const totalItems = i.clothesItems + i.electronicsItems + i.furnitureItems + i.otherItems;
   if (totalItems > 0) {
-    const eurSaving = 0; // purchases € not modelled
     const kgSaving = (i.clothesItems * 0.5 + i.electronicsItems * 5 + i.furnitureItems * 8 + i.otherItems * 0.5) * 0.1;
     push({
       id: "buyLess", category: "purchases", effort: "medium",
-      effect: neg(eurSaving, 0, kgSaving),
+      effect: neg(0, kgSaving),
       enabler: { name: state.country === "DE" ? "Kleinanzeigen / Vinted" : "Vinted", url: "https://www.vinted.com/" },
       derivation: { items: Math.round(totalItems * 0.1) },
       apply: (s) => {
@@ -361,7 +350,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const after = (phoneDef.embodiedKg * phone.count) / (phone.replaceYears + 1);
     push({
       id: "phonePlus", category: "devices", effort: "easy",
-      effect: neg(0, before - after, 0), // device price not asked: € not modelled
+      effect: neg(before - after, 0),
       enabler: { name: "iFixit / Repair Café", url: "https://www.ifixit.com/" },
       derivation: { from: phone.replaceYears, to: phone.replaceYears + 1, count: phone.count },
       apply: (s) => { const n = clone(s); n.devices["phone"].replaceYears += 1; return n; },
@@ -376,7 +365,7 @@ export function buildActions(state: AppState): CoachAction[] {
     const saving = nearReplacement.embodiedKg / s.replaceYears - nearReplacement.embodiedKg / (s.replaceYears + 3);
     push({
       id: "repair", category: "devices", effort: "medium",
-      effect: neg(0, saving * s.count, 0),
+      effect: neg(saving * s.count, 0),
       enabler: { name: "Repair Café / iFixit", url: "https://www.repaircafe.org/" },
       derivation: { device: nearReplacement.id, age: s.ageYears },
       apply: (st) => { const n = clone(st); n.devices[nearReplacement.id].replaceYears += 3; return n; },
@@ -408,7 +397,6 @@ export function alreadyDone(state: AppState): string[] {
 export function actionScore(a: CoachAction, ref: Triple): number {
   return (
     Math.abs(a.effect.co2e) / Math.max(1, ref.co2e) +
-    Math.abs(a.effect.eur) / Math.max(1, ref.eur) +
     Math.abs(a.effect.waste) / Math.max(1, ref.waste)
   );
 }
@@ -473,7 +461,7 @@ export function marginalEffects(
 export function planSums(state: AppState, selectedIds: string[]): Triple {
   let sum = zeroTriple();
   for (const eff of marginalEffects(state, selectedIds).values()) {
-    sum = { eur: sum.eur + eff.eur, co2e: sum.co2e + eff.co2e, waste: sum.waste + eff.waste };
+    sum = { co2e: sum.co2e + eff.co2e, waste: sum.waste + eff.waste };
   }
   return sum;
 }
@@ -533,7 +521,7 @@ export function sumsByCategory(
     const cat = cats.get(id);
     if (!cat) continue;
     const cur = out[cat] ?? zeroTriple();
-    out[cat] = { eur: cur.eur + eff.eur, co2e: cur.co2e + eff.co2e, waste: cur.waste + eff.waste };
+    out[cat] = { co2e: cur.co2e + eff.co2e, waste: cur.waste + eff.waste };
   }
   return out;
 }
@@ -547,7 +535,6 @@ export function simulatedByCategory(
   for (const [cat, eff] of Object.entries(sums) as Array<[CategoryId, Triple]>) {
     const c = out[cat];
     if (!c) continue;
-    c.eur = Math.max(0, c.eur + eff.eur);
     c.co2e = Math.max(0, c.co2e + eff.co2e);
     c.waste = Math.max(0, c.waste + eff.waste);
   }

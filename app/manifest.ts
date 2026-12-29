@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Lighter — live lighter",
     short_name: "Lighter",
     description:
-      "Free household coach for euros, CO₂e and kilos of waste. Scan, report, scenarios, other levers, your promise, quarterly checkpoints. Data stays on your device.",
+      "Free household coach for CO₂e and kilos of waste. Scan, report, scenarios, other levers, your promise, quarterly checkpoints. Data stays on your device.",
     id: "/app",
     start_url: "/app",
     scope: "/",

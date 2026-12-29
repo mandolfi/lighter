@@ -2,7 +2,7 @@
  * Core calculation model — pure functions, unit-tested.
  *
  * Rules carried over from the approved prototype (user feedback):
- * - Three separate ledgers: € / kg CO₂e / kg waste. No single score.
+ * - Two separate ledgers: kg CO₂e / kg waste. No single score, no money register.
  * - CO₂ is a component of CO₂e, never added on top. Flight non-CO₂ separate.
  * - Everything is household total unless a label says otherwise:
  *   train/bus = passenger-km summed over members; car = vehicle-km once.
@@ -43,14 +43,12 @@ export type CategoryId =
   | "work";
 
 export interface Triple {
-  eur: number;
   co2e: number; // kg / year
   waste: number; // kg / year
 }
 
-export const zeroTriple = (): Triple => ({ eur: 0, co2e: 0, waste: 0 });
+export const zeroTriple = (): Triple => ({ co2e: 0, waste: 0 });
 export const addTriple = (a: Triple, b: Triple): Triple => ({
-  eur: a.eur + b.eur,
   co2e: a.co2e + b.co2e,
   waste: a.waste + b.waste,
 });
@@ -91,10 +89,8 @@ export interface Inputs {
   postcode: string;
   // Home (household / year unless noted)
   electricityKwh: number;
-  electricityEurPerKwh: number;
   solarKwh: number;
   heatingKwh: number;
-  heatingEurPerKwh: number;
   heatingFuel: "gas" | "oil" | "heatpump" | "district" | "wood";
   greenTariff: boolean;
   // Food (kg / week, whole household)
@@ -116,8 +112,6 @@ export interface Inputs {
   rentalCarKm: number;
   /** Editable assumption: below this km/year, car sharing may beat owning. */
   carShareThresholdKm: number;
-  /** Editable car-sharing tariff €/km; 0 = not modelled. DE preset: MILES from-price. */
-  carShareEurKm: number;
   carFuel: "petrol" | "diesel" | "electric" | "hybrid";
   transitTripKm: number; // round trip, per person
   transitDaysYear: number;
@@ -227,7 +221,6 @@ export interface AppState {
   checkNothing: boolean;
   horizonMonths: 1 | 3;
   swapChoice: string;
-  swapCostEur: number | null;
   swapKm: number | null;
 }
 
@@ -251,10 +244,8 @@ export function presetInputs(country: Country): Inputs {
     people: 3,
     postcode: "",
     electricityKwh: de ? 2800 : 2400,
-    electricityEurPerKwh: de ? 0.32 : 0.28,
     solarKwh: 0,
     heatingKwh: de ? 11000 : 9000,
-    heatingEurPerKwh: de ? 0.11 : 0.12,
     heatingFuel: "gas",
     greenTariff: false,
     beefKgWeek: de ? 1.2 : 0.9,
@@ -270,7 +261,6 @@ export function presetInputs(country: Country): Inputs {
     secondCarKm: 0,
     rentalCarKm: 0,
     carShareThresholdKm: 5000,
-    carShareEurKm: de ? 0.79 : 0,
     carFuel: "petrol",
     transitTripKm: 10,
     transitDaysYear: 100,
@@ -346,7 +336,6 @@ export function defaultState(): AppState {
     checkNothing: false,
     horizonMonths: 3,
     swapChoice: "alps",
-    swapCostEur: null,
     swapKm: null,
   };
 }
@@ -380,23 +369,23 @@ export const FACTORS: FactorNote[] = [
   },
   {
     id: "electricity",
-    value: "DE 0.38, IT 0.26 kg CO₂e/kWh grid; green tariff modelled at 0.05 with note",
-    source: "UBA / ISPRA national electricity factors",
-    perimeter: "Consumption mix. Autoproduced solar counts at 0 in use; panel embodied not modelled (declared).",
+    value: "DE 0.353 kg CO₂/kWh (UBA 2024 direct), IT 0.1926 kg CO₂/kWh (ISPRA 2024 consumption); green tariff 0.05 = declared assumption (lifecycle renewables)",
+    source: "UBA Strommix 2024; ISPRA Rapporto 430/2026 (2024 data)",
+    perimeter: "Direct CO₂ of consumption mix, no upstream chain. Autoproduced solar counts at 0 in use; panel embodied not modelled (declared).",
     url: "https://www.isprambiente.gov.it/it/pubblicazioni/rapporti/le-emissioni-di-co2-nel-settore-elettrico-nazionale-e-regionale",
   },
   {
     id: "heating",
-    value: "Gas 0.20, oil 0.27, heat pump 0.11 (at grid factor / COP≈3.5), district 0.18 kg CO₂e/kWh heat",
-    source: "UBA / DESNZ conversion factors",
+    value: "Gas 0.201, oil 0.266 kg CO₂/kWh (EBeV 2030 standard values); heat pump 0.11 and district 0.18 = declared assumptions (COP≈3.5 / network average)",
+    source: "EBeV 2030 / UBA; heat-pump and district values labelled assumptions",
     perimeter: "Wood/pellets excluded: no solid single factor in scope, declared gap.",
     url: "https://www.umweltbundesamt.de/en/node/39192",
   },
   {
     id: "transport",
-    value: "Car petrol 0.19, diesel 0.17, hybrid 0.12, electric 0.06 kg CO₂e/vehicle-km; train 0.026, bus 0.05 kg/pkm",
-    source: "UBA TREMOD 2024 / DESNZ",
-    perimeter: "Car counted once per vehicle-km regardless of occupants; train/bus per passenger-km.",
+    value: "Train 0.03546, bus 0.10385 kg CO₂e/passenger-km (DESNZ 2025, UK factors declared as proxy); car petrol 0.19, diesel 0.17, hybrid 0.12, electric 0.06 kg/vehicle-km (UBA TREMOD averages)",
+    source: "UK DESNZ GHG Conversion Factors 2025 (rail/bus); UBA TREMOD (car)",
+    perimeter: "Car counted once per vehicle-km regardless of occupants; train/bus per passenger-km. Transit mix uses the rail factor — declared.",
     url: "https://www.umweltbundesamt.de/en/node/105304",
   },
   {
@@ -408,9 +397,9 @@ export const FACTORS: FactorNote[] = [
   },
   {
     id: "hotel",
-    value: "DE 3★ ≈14, 4★ ≈21 kg CO₂e/room-night (CHSB medians); IT national median, stars delta € only",
-    source: "Cornell CHSB / Greenview benchmark",
-    perimeter: "Per occupied room; wide spread between hotels, median only.",
+    value: "DE 13.2, IT 14.3 kg CO₂e/room-night (country medians); no solid star split published, so stars do not move the number",
+    source: "DESNZ hotel factors from Cornell Hotel Sustainability Benchmarking Index",
+    perimeter: "Per occupied room-night, hotel energy use; wide spread between hotels, median only.",
     url: "https://greenview.sg/wp-content/uploads/2025/06/CHSB2025-Sample-Hotel-Benchmark-Report-051925.pdf",
   },
   {
@@ -422,14 +411,14 @@ export const FACTORS: FactorNote[] = [
   },
   {
     id: "purchases-ref",
-    value: "Clothes preset 114 items/yr for 3 people = 38/person at 0.5 kg/item ≈ 19 kg textiles/person (EEA 2022 EU average bought). € for purchases/pets/devices/travel/mobility/food/waste: not modelled — no spend inputs asked.",
-    source: "Destatis Laufende Wirtschaftsrechnungen 2024; ISTAT for Italy",
-    perimeter: "Items × declared kg/item = future waste. Embodied CO2e of generic goods: no solid factor, declared gap.",
+    value: "Clothes preset 114 items/yr for 3 people = 38/person at 0.5 kg/item ≈ 19 kg textiles/person (EEA 2022 EU average bought).",
+    source: "EEA 2022 (textiles bought per person, EU); item counts for electronics/furniture/other are declared presets",
+    perimeter: "Items × declared kg/item (clothes 0.5, electronics 5, furniture 8, other 0.5 kg — assumptions) = future waste. Embodied CO2e of generic goods: no solid factor, declared gap.",
     url: "https://www.destatis.de/DE/Themen/Gesellschaft-Umwelt/Einkommen-Konsum-Lebensbedingungen/Konsumausgaben-Lebenshaltungskosten/Tabellen/privater-konsum-haushaltsgroesse-lwr.html",
   },
   {
     id: "waste-anchors",
-    value: "DE 433 kg/person 2023 (Destatis); IT regional kg + €/person (ISPRA Catasto Rifiuti 2025)",
+    value: "DE 433 kg/person 2023 (Destatis); IT regional kg (ISPRA Catasto Rifiuti 2025)",
     source: "Destatis; ISPRA",
     perimeter: "Household waste collected; shown as contextual anchor, not as your reference profile.",
     url: "https://www.catasto-rifiuti.isprambiente.it/index.php?pg=costiregione",
@@ -447,6 +436,27 @@ export const FACTORS: FactorNote[] = [
     source: "Too Good To Go impact calculation, Mérieux Nutrisciences|Blonk 2024",
     perimeter: "Only if the bag replaces shopping you would otherwise do. Caveat shown on the card.",
     url: "https://www.toogoodtogo.com/en-gb/about-us/our-impact-calculation",
+  },
+  {
+    id: "assumptions",
+    value: "Editable assumptions, labelled next to each number: standby 3 W/device, pet food+litter 120 kg/dog and 75 kg/cat per year, round-trip km 800/2,400/13,000, kg per waste bag, kg per purchased item, car-sharing threshold 5,000 km",
+    source: "No solid statistic — declared assumptions, editable in the scan",
+    perimeter: "These move only the category they sit in; changing them changes the total transparently via the derivation shown.",
+    url: "https://www.umweltbundesamt.de/en/node/105304",
+  },
+  {
+    id: "reference-profile",
+    value: "Modelled household, not an official statistic: per-person quantities scale with people, shared ones (heating, electricity, bags) with sqrt(people/3), one car at preset km, fixed trip counts; level factors 0.65/1/1.45/2.1 on discretionary items",
+    source: "App model — composition shown next to every chart",
+    perimeter: "Compare with the official anchors separately; never present the reference as a statistic.",
+    url: "https://www.bundesumweltministerium.de/media/kohlenstoffdioxid-fussabdruck-pro-kopf-in-deutschland",
+  },
+  {
+    id: "action-rules",
+    value: "Thermostat −1°C ≈ −6% heating (UBA/Verbraucherzentrale rule of thumb); night setback −5% of remainder (assumption); wash 60→30°C saves 0.74 kWh/cycle (UBA); LED replaces ~52 W for 3 h/day (assumption); beef cut capped at 0.5 kg/week, car shift capped at 2,000 km, buy 10% fewer items — caps are declared choices, not statistics",
+    source: "UBA / Verbraucherzentrale rules of thumb; caps labelled as choices",
+    perimeter: "Sequential marginals: stacking never double-counts the same kWh, km or trip.",
+    url: "https://www.verbraucherzentrale.de/wissen/energie",
   },
   {
     id: "compensation-prices",
@@ -481,7 +491,6 @@ export function deviceAmortised(def: DeviceDef, s: DeviceState): Triple & { repl
     return { ...zeroTriple(), replacementsYear: 0 };
   const perYear = s.count / s.replaceYears;
   return {
-    eur: 0, // price not asked: € register not modelled for devices
     co2e: (def.embodiedKg * s.count) / s.replaceYears,
     waste: (def.weightKg * s.count) / s.replaceYears,
     replacementsYear: perYear,
@@ -524,8 +533,10 @@ export const CAR_FACTOR: Record<Inputs["carFuel"], number> = {
   petrol: 0.19, diesel: 0.17, hybrid: 0.12, electric: 0.06,
 };
 export const TRANSIT_FACTOR = 0.03546; // kg CO2e per passenger-km (train/bus mix in model)
-export const hotelFactorFor = (country: Country, stars: number): number =>
-  country === "DE" ? (stars >= 5 ? 26.1 : stars >= 4 ? 17.3 : 10.8) : 14.3;
+/** DESNZ country median per room-night (Cornell CHSB). No solid star split
+ *  is published for DE/IT, so stars do not move the factor — declared. */
+export const hotelFactorFor = (country: Country, _stars?: number): number =>
+  country === "DE" ? 13.2 : 14.3;
 
 export function calculate(country: Country, i: Inputs, devices: Record<string, DeviceState>): CalcResult {
   const f = foodFactors(country);
@@ -540,26 +551,23 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   const heatFactor = HEAT_FACTOR[i.heatingFuel];
   const secondKwh = i.hasSecondHome ? Math.max(0, i.secondHomeKwh) : 0;
   by.home = {
-    eur: i.electricityKwh * i.electricityEurPerKwh + i.heatingKwh * i.heatingEurPerKwh
-      + secondKwh * i.electricityEurPerKwh,
     co2e: gridKwh * gridFactor + i.heatingKwh * heatFactor + secondKwh * gridFactor,
     waste: 0,
   };
 
-  // Food: physical factors; € from spend. No €-intensity double count.
+  // Food: physical factors only.
   const foodCo2 =
     52 *
     (i.beefKgWeek * f.beef + i.porkKgWeek * f.pork + i.poultryKgWeek * f.poultry +
       i.cheeseKgWeek * f.cheese + i.milkLWeek * f.milk + (i.eggsWeek * 0.06) * f.eggs +
       i.breadKgWeek * f.bread + i.legumesKgWeek * f.legumes);
-  by.food = { eur: 0, co2e: foodCo2, waste: 0 }; // € not modelled: spend does not help CO2
+  by.food = { co2e: foodCo2, waste: 0 };
 
   // Mobility: car vehicle-km once; transit passenger-km summed.
   const carFactor = CAR_FACTOR[i.carFuel];
   const transitPkm = i.transitTripKm * i.transitDaysYear * i.transitPeople;
   const ownCarKm = (i.carsCount ?? 1) > 0 ? i.carKm + ((i.carsCount ?? 1) >= 2 ? (i.secondCarKm ?? 0) : 0) : 0;
   by.mobility = {
-    eur: 0, // € not modelled: ticket/car spend does not help CO2
     // Rental/sharing km at petrol factor 0.19 — declared assumption.
     co2e: ownCarKm * carFactor + (i.rentalCarKm ?? 0) * 0.19 + transitPkm * TRANSIT_FACTOR,
     waste: 0,
@@ -567,7 +575,6 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
 
   // Travel
   let travelCo2e = 0;
-  let travelEur = 0;
   let flightNonCo2 = 0;
   let flightCo2 = 0;
   const legs: Array<[number, number, TravelMode]> = [
@@ -589,15 +596,14 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
   }
   const hotelFactor = hotelFactorFor(country, i.hotelStars);
   travelCo2e += i.hotelNights * hotelFactor;
-  travelEur += i.hotelNights * (i.hotelStars >= 4 ? 160 : 110);
-  by.travel = { eur: travelEur, co2e: travelCo2e, waste: 0 };
+  by.travel = { co2e: travelCo2e, waste: 0 };
 
   // Waste bags: what leaves the house this year.
   const bagsKg =
     wasteBagKgYear(i.bagsResidual, i.kgBagResidual) + wasteBagKgYear(i.bagsBio, i.kgBagBio) +
     wasteBagKgYear(i.bagsGlass, i.kgBagGlass) + wasteBagKgYear(i.bagsPlastic, i.kgBagPlastic) +
     wasteBagKgYear(i.bagsPaper, i.kgBagPaper) + wasteBagKgYear(i.bagsMetal, i.kgBagMetal);
-  by.waste = { eur: 0, co2e: 0, waste: bagsKg }; // fee/Pfand € not asked
+  by.waste = { co2e: 0, waste: bagsKg };
 
   // Devices first: inventory replaces generic electronics estimate.
   let deviceReplacements = 0;
@@ -609,18 +615,17 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
     deviceReplacements += a.replacementsYear;
   }
 
-  // Purchases: € spend + kg of goods that will become waste (future, distinct).
+  // Purchases: kg of goods that will become waste (future, distinct).
   const genericElectronics = Math.max(0, i.electronicsItems - deviceReplacements);
   const futureKg =
     i.clothesItems * ITEM_KG.clothes + genericElectronics * ITEM_KG.electronics +
     i.furnitureItems * ITEM_KG.furniture + i.otherItems * ITEM_KG.other;
-  by.purchases = { eur: 0, co2e: 0, waste: futureKg }; // €/embodied CO2e not modelled, declared
-  // Pets separate: waste kg derived; € and CO2e not modelled (no solid factor).
-  by.pets = { eur: 0, co2e: 0, waste: petsKgYear(i) };
+  by.purchases = { co2e: 0, waste: futureKg }; // embodied CO2e not modelled, declared
+  // Pets separate: waste kg derived; CO2e not modelled (no solid factor).
+  by.pets = { co2e: 0, waste: petsKgYear(i) };
 
   // Work/school separate account — never in household total.
   by.work = {
-    eur: 0,
     co2e: i.workCarKm * carFactor + i.workFlights * 2400 * MODE_FACTOR.flight,
     waste: 0,
   };
@@ -654,10 +659,10 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
  * The old model scaled every input linearly per person (a 4-person family
  * heating 33% more, driving 14,667 km, taking 1.33 flights): implausible.
  * Now: per-person quantities (food, items) scale with people; shared
- * household quantities (electricity, heating, waste bags, spend) scale with
+ * household quantities (electricity, heating, waste bags) scale with
  * sqrt(people/3) — economies of scale, declared assumption; one car at
  * preset km, trip counts fixed with everyone travelling, hotel nights fixed.
- * Level moves discretionary spend/travel mildly, never heating linearly.
+ * Level moves discretionary travel mildly, never heating linearly.
  * Anchor check (DE, 4 people, medium): home ~3.7 t CO2e household
  * (12,700 kWh gas + 3,200 kWh grid) vs UBA housing+electricity 2.5 t/person
  * on a wider perimeter (incl. construction); total ~10.5 t on this app's

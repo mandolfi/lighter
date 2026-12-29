@@ -4,8 +4,8 @@
  */
 export const APP_NAME = "Lighter";
 export const APP_TAGLINE = {
-  en: "Live lighter — for your wallet and the planet.",
-  it: "Vivi più leggero — per il portafoglio e per il pianeta.",
-  de: "Leb leichter — für deinen Geldbeutel und den Planeten.",
+  en: "Live lighter — less CO₂e, less waste.",
+  it: "Vivi più leggero — meno CO₂e, meno rifiuti.",
+  de: "Leb leichter — weniger CO₂e, weniger Abfall.",
 } as const;
 export const STORAGE_KEY = "prototipo-impatto-ambientale:v1";

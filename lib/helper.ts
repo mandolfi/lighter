@@ -14,7 +14,6 @@ export interface DeviceContributor {
   embodiedKg: number;
   weightKg: number;
   /** Amortised per year: embodied / years kept. */
-  eur: number;
   co2e: number;
   waste: number;
 }
@@ -29,7 +28,7 @@ export function deviceContributors(state: AppState): DeviceContributor[] {
     out.push({
       id: def.id, count: s.count, replaceYears: s.replaceYears,
       embodiedKg: def.embodiedKg, weightKg: def.weightKg,
-      eur: a.eur, co2e: a.co2e, waste: a.waste,
+      co2e: a.co2e, waste: a.waste,
     });
   }
   return out.sort((x, y) => y.co2e - x.co2e);
@@ -37,7 +36,7 @@ export function deviceContributors(state: AppState): DeviceContributor[] {
 
 export function sumContributors(list: DeviceContributor[]): Triple {
   return list.reduce<Triple>(
-    (acc, c) => addTriple(acc, { eur: c.eur, co2e: c.co2e, waste: c.waste }),
+    (acc, c) => addTriple(acc, { co2e: c.co2e, waste: c.waste }),
     zeroTriple(),
   );
 }

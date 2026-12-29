@@ -25,17 +25,16 @@ describe("batch 2026-12-29 — no useless € inputs, separate categories", () =
     expect(ui).not.toContain("devPrice");
   });
 
-  it("€ register: only home modelled, others declared not modelled", () => {
+  it("no money register: totals carry only co2e + waste", () => {
     const s = defaultState();
     const r = calculate("DE", s.inputs, s.devices);
-    expect(r.byCategory.home.eur).toBeGreaterThan(0);
-    for (const c of ["food","mobility","waste","purchases","pets","devices","work"] as const) {
-      expect(r.byCategory[c].eur).toBe(0);
-      if (c !== "work") expect(NOT_MODELLED[c]).toContain("eur");
-    }
-    // Travel € = hotel nights only (declared nightly assumption).
-    expect(r.byCategory.travel.eur).toBe(s.inputs.hotelNights * 110);
-    expect(NOT_MODELLED.travel).toContain("eur");
+    expect(Object.keys(r.total).sort()).toEqual(["co2e", "waste"]);
+    for (const c of Object.values(r.byCategory))
+      expect(Object.keys(c).sort()).toEqual(["co2e", "waste"]);
+    // Hotel: country median 13.2 kg/room-night, stars do not move it.
+    const s5 = defaultState(); s5.inputs.hotelStars = 5;
+    expect(calculate("DE", s5.inputs, s5.devices).byCategory.travel.co2e)
+      .toBeCloseTo(r.byCategory.travel.co2e, 6);
   });
 
   it("standby derived from countable lights x declared W each", () => {
@@ -57,7 +56,7 @@ describe("batch 2026-12-29 — no useless € inputs, separate categories", () =
     const r = calculate("DE", s.inputs, s.devices);
     expect(r.byCategory.pets.waste).toBe(270);
     expect(r.byCategory.purchases.waste).not.toContain; // purchases separate
-    expect(NOT_MODELLED.pets).toEqual(["eur", "co2e"]);
+    expect(NOT_MODELLED.pets).toEqual(["co2e"]);
   });
 
   it("second home under home behind gate; totals move only when gate on", () => {

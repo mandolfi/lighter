@@ -1,9 +1,9 @@
 # Lighter
 
-**Live lighter — for your wallet and the planet.**
+**Live lighter — less CO₂e, less waste.**
 
-Free household coach that shows what your choices cost in three separate
-accounts — **euros, kg CO₂e and kg of waste** — compares you with a
+Free household coach that shows what your choices weigh in two separate
+accounts — **kg CO₂e and kg of waste** — compares you with a
 reference household like yours, and proposes the few Pareto moves that
 matter, each with how-to steps and a service that makes it easy.
 

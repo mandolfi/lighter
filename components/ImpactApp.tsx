@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { APP_NAME, STORAGE_KEY } from "@/lib/config";
-import { fmt, fmtEur, howSteps, t } from "@/lib/i18n";
+import { fmt, howSteps, t } from "@/lib/i18n";
 import {
   AppState, CAR_FACTOR, CategoryId, Country, DEVICES, FACTORS, GRID_FACTOR,
   GREEN_TARIFF_FACTOR, HEAT_FACTOR, ITEM_KG, Inputs, Lang, Level, TRANSIT_FACTOR,
@@ -19,7 +19,7 @@ import {
   STEPS, Step, addFreeCompensation, chooseCompensate, commitScenario, compensationLines,
   compensationPresets, compensationTotals, draftSummary, freeCompensationLines,
   includedCompensationLines, migrateDraft, nextCheckpoint, pruneInvalidDraft,
-  removeFreeCompensation, setCompensationChoice, toPromiseCompensations, toggleTry,
+  removeFreeCompensation, scenarioActionIds, setCompensationChoice, toPromiseCompensations, toggleTry,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
@@ -33,6 +33,12 @@ import { servicesFor, sortServicesByExcess } from "@/lib/services";
 import { LangSwitch } from "./Landing";
 
 type Tab = Step | "sources";
+
+/** Provider compensation cost only — the one money figure left in the app:
+ *  what you would pay the provider, not an impact register. */
+const fmtEur = (lang: Lang, v: number) =>
+  new Intl.NumberFormat(lang === "de" ? "de-DE" : lang === "it" ? "it-IT" : "en-GB",
+    { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(v);
 
 
 export function sanitise(parsed: unknown): AppState | null {
@@ -69,7 +75,7 @@ export function sanitise(parsed: unknown): AppState | null {
     if (d.inputs && !("carsCount" in d.inputs)) {
       merged.inputs.carsCount = inferCarsCount(merged.inputs.carKm ?? 0);
     }
-    // Legacy €-spend fields are dropped (they never helped CO2); scan,
+    // Legacy money-spend fields are dropped (they never helped CO2); scan,
     // promise and compensations are preserved untouched.
     const legacy = merged.inputs as unknown as Record<string, unknown>;
     if (typeof legacy.standbyWatts === "number" && !("standbyCount" in (d.inputs ?? {}))) {
@@ -86,7 +92,8 @@ export function sanitise(parsed: unknown): AppState | null {
     for (const k of ["foodSpendEurMonth","rentalCarEurYear","carCostEurMonth","transitCostEurMonth",
       "costNationalEur","costContinentalEur","costIntercontinentalEur","wasteFeeEurMonth",
       "pfandEurMonth","purchasesEurMonth","petsEurMonth","petsKgYear","secondHomeEurMonth",
-      "workEurMonth","standbyWatts"]) delete legacy[k];
+      "workEurMonth","standbyWatts","electricityEurPerKwh","heatingEurPerKwh","carShareEurKm"]) delete legacy[k];
+    delete (merged as unknown as Record<string, unknown>).swapCostEur;
     for (const dev of Object.values(merged.devices) as unknown as Array<Record<string, unknown>>) delete dev.priceEur;
     if (!["en", "it", "de"].includes(merged.lang)) merged.lang = "en";
     if (!["DE", "IT"].includes(merged.country)) merged.country = "DE";
@@ -133,11 +140,11 @@ interface CtxValue {
 const Ctx = createContext<CtxValue | null>(null);
 
 function tripleLine(lang: Lang, T: (k: string) => string, mine: Triple, benchmark: Triple, cat?: CategoryId) {
-  const cell = (v: number, r: number, unit: string, money = false) => {
+  const cell = (v: number, r: number, unit: string) => {
     const delta = r > 0 ? Math.round(((v - r) / r) * 100) : 0;
     const cls = delta > 5 ? "delta-up" : delta < -5 ? "delta-down" : "";
-    const val = money ? fmtEur(lang, v) : `${fmt(lang, v)} ${unit}`;
-    const rv = money ? fmtEur(lang, r) : `${fmt(lang, r)} ${unit}`;
+    const val = `${fmt(lang, v)} ${unit}`;
+    const rv = `${fmt(lang, r)} ${unit}`;
     return (
       <span key={unit + val}>
         <b>{val}</b> <span className={cls}>{delta > 0 ? "+" : ""}{delta}%</span>
@@ -149,7 +156,7 @@ function tripleLine(lang: Lang, T: (k: string) => string, mine: Triple, benchmar
   const nmCell = (label: string) => <span><b>{label} — {T("notModelled")}</b></span>;
   return (
     <span className="triple-line">
-      {T("yours")}: {nm("eur") ? nmCell("€") : cell(mine.eur, benchmark.eur, "", true)} · {nm("co2e") ? nmCell("CO₂e") : cell(mine.co2e, benchmark.co2e, "kg CO₂e")} · {nm("waste") ? nmCell("kg") : cell(mine.waste, benchmark.waste, "kg")}
+      {T("yours")}: {nm("co2e") ? nmCell("CO₂e") : cell(mine.co2e, benchmark.co2e, "kg CO₂e")} · {nm("waste") ? nmCell("kg") : cell(mine.waste, benchmark.waste, "kg")}
       <span className="muted"> {T("perYear")}</span>
     </span>
   );
@@ -224,17 +231,66 @@ function Select({ id, label, options }: { id: keyof Inputs; label: string; optio
 );
 }
 
+
+/* ---------- scan section icons (layout only; scan content untouched) ---------- */
+const CAT_COLOR: Record<CategoryId, string> = {
+  home: "#1b7a43", food: "#7fb069", mobility: "#2a9d8f", travel: "#e9c46a",
+  waste: "#606c38", purchases: "#bc6c25", pets: "#9d4edd", devices: "#457b9d", work: "#888888",
+};
+const SECTION_ICON: Record<string, React.ReactNode> = {
+  family: <><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.3.2 3.8 1.6 4.2 4"/></>,
+  home: <><path d="M4 11 12 4l8 7"/><path d="M6.5 9.5V20h11V9.5"/><path d="M10 20v-5h4v5"/></>,
+  food: <><path d="M12 8c1-2.4 3-3.6 5-3.4-.2 2.2-1.6 4-4 4.2"/><path d="M12 9c-1.2-1.4-3.4-1.8-5-.6C5.2 9.8 5.4 13 7 16c1.2 2.4 2.6 4 4 4 1 0 1.2-.5 2-.5s1 .5 2 .5c1.4 0 2.8-1.6 4-4 1.6-3 1.8-6.2 0-7.6-1.6-1.2-3.8-.8-5 .6z"/></>,
+  mobility: <><path d="M4 16l1.6-5.2A2 2 0 0 1 7.5 9.4h9a2 2 0 0 1 1.9 1.4L20 16"/><path d="M3.5 16h17v3.5h-2.6"/><path d="M3.5 19.5h2.6"/><circle cx="7.5" cy="18" r="1.8"/><circle cx="16.5" cy="18" r="1.8"/><path d="M9.3 18h5.4"/></>,
+  travel: <><path d="M3 12.5 21 4l-5.5 16-3.4-6.4L6 15.5l-1.2 3.4-1.6-.4.9-3.2z"/><path d="M12.1 13.6 21 4"/></>,
+  waste: <><path d="M5 7h14"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5M14 11v5"/></>,
+  devices: <><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.8h2"/></>,
+  purchases: <><path d="M5.5 8h13l-1.2 12H6.7z"/><path d="M9 10.5V6.5a3 3 0 0 1 6 0v4"/></>,
+  pets: <><circle cx="6" cy="10" r="1.9"/><circle cx="10.2" cy="6.4" r="2"/><circle cx="14.6" cy="6.4" r="2"/><circle cx="18.4" cy="10.4" r="1.8"/><path d="M12.2 11.5c2.9 0 5.3 2.3 5.3 4.8 0 1.8-1.4 2.9-3.1 2.9-1 0-1.4-.4-2.2-.4s-1.2.4-2.2.4c-1.7 0-3.1-1.1-3.1-2.9 0-2.5 2.4-4.8 5.3-4.8z"/></>,
+  work: <><rect x="3.5" y="8" width="17" height="11.5" rx="2"/><path d="M9 8V6a3 3 0 0 1 3-3 3 3 0 0 1 3 3v2"/><path d="M3.5 13h17"/></>,
+};
+const SECTION_FIELDS: Record<string, string[]> = {
+  family: ["people", "postcode"],
+  home: ["electricityKwh", "solarKwh", "heatingKwh", "standbyCount", "washCyclesWeek", "oldBulbs", "indoorTempC", "washTempC"],
+  food: ["beefKgWeek", "porkKgWeek", "poultryKgWeek", "cheeseKgWeek", "milkLWeek", "eggsWeek", "breadKgWeek", "legumesKgWeek", "foodWasteKgWeek"],
+  mobility: ["carsCount", "carKm", "secondCarKm", "rentalCarKm", "transitTripKm", "transitDaysYear", "transitPeople"],
+  travel: ["travelPeople", "tripsNational", "tripsContinental", "tripsIntercontinental", "hotelNights"],
+  waste: ["bagsResidual", "bagsBio", "bagsGlass", "bagsPlastic", "bagsPaper", "bagsMetal"],
+  devices: [], purchases: ["clothesItems", "electronicsItems", "furnitureItems", "otherItems"],
+  pets: ["dogs", "cats"], work: ["workCarKm", "workFlights"],
+};
+function SectionIcon({ id, cat }: { id: string; cat?: CategoryId }) {
+  const color = cat ? CAT_COLOR[cat] : "#1b7a43";
+  return (
+    <span className="sec-icon" style={{ background: `${color}22`, color }} aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
+        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{SECTION_ICON[id]}</svg>
+    </span>
+  );
+}
+
 function Section({ id, title, cat, children }: { id: string; title: string; cat?: CategoryId; children: React.ReactNode }) {
   const ctx = useContext(Ctx)!;
-  const { T, lang, calc, benchmark, refLabel, openSections, setOpenSections } = ctx;
+  const { T, lang, calc, benchmark, refLabel, openSections, setOpenSections, state } = ctx;
+  const touchedHere = (SECTION_FIELDS[id] ?? []).some((f) => state.touched[f])
+    || HABITS.some((h) => h.section === cat && state.habits?.[h.id]);
+  const color = cat ? CAT_COLOR[cat] : "#1b7a43";
   return (
   <details className="section-card" open={!!openSections[id]}
+    style={{ ["--sec" as string]: color }}
     onToggle={(e) => setOpenSections((o) => ({ ...o, [id]: (e.target as HTMLDetailsElement).open }))}>
     <summary>
-      <div className="sec-head"><h3>{title}</h3>
-        {cat && tripleLine(lang, T, calc.byCategory[cat], benchmark.byCategory[cat], cat)}
+      <div className="sec-head">
+        <SectionIcon id={id} cat={cat} />
+        <div className="sec-titles"><h3>{title}</h3>
+          {cat && tripleLine(lang, T, calc.byCategory[cat], benchmark.byCategory[cat], cat)}
+        </div>
+        <span className={`sec-dot ${touchedHere ? "done" : ""}`} aria-hidden="true">{touchedHere ? "✓" : ""}</span>
+        <span className="sec-chevron" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M6 9.5 12 15.5 18 9.5"/></svg>
+        </span>
       </div>
-      {cat && <div className="small muted">{T("refContext")}: {refLabel}</div>}
+      {cat && <div className="small muted sec-ref">{T("refContext")}: {refLabel}</div>}
     </summary>
     <div className="sec-body">{children}</div>
   </details>
@@ -378,7 +434,7 @@ function HabitChips({ section }: { section: CategoryId }) {
       {habits.map((h) => (
         <div className="field" key={h.id}>
           <label>{T(`habit_${h.id}`)}</label>
-          <div className="seg">
+          <div className="seg habit-seg">
             <button type="button" aria-pressed={state.habits?.[h.id] === "done"}
               className={state.habits?.[h.id] === "done" ? "on" : ""}
               onClick={() => answer(h.id, "done")}>✓ {T("alreadyDo")}</button>
@@ -407,11 +463,10 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
   const how = howSteps(lang, a.id, state.country);
   const title = titleOverride ?? (a.id === "hotel3" ? `Hotel ${String(a.derivation.stars)}★ → 3★` : T(titleKey));
   // Sequential marginal: what this move adds given the others already tried.
-  const scenarioIdsAll = [...new Set([...state.scenarioSelected, ...state.planSelected,
-    ...(state.promise?.actions.map((x) => x.id) ?? [])])];
+  const scenarioIdsAll = scenarioActionIds(state);
   const marginal = inScenario ? marginalEffects(state, scenarioIdsAll).get(a.id) : undefined;
   const marginalDiffers = marginal != null && scenarioIdsAll.length > 1 &&
-    (Math.abs(marginal.co2e - a.effect.co2e) > 1 || Math.abs(marginal.eur - a.effect.eur) > 1);
+    (Math.abs(marginal.co2e - a.effect.co2e) > 1 || Math.abs(marginal.waste - a.effect.waste) > 1);
   const fillT = (key: string, vals: Record<string, string>) =>
     Object.entries(vals).reduce((s, [k, v]) => s.replace(`{${k}}`, v), T(key));
   return (
@@ -439,7 +494,6 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
       ) : (
       <>
       <div className="effect-chips">
-        <span>{Math.abs(a.effect.eur) > 1 ? `${a.effect.eur < 0 ? "−" : "+"}${fmtEur(lang, Math.abs(a.effect.eur))}${T("perYear")}` : `€ — ${T("notModelled")}`}</span>
         <span>{Math.abs(a.effect.co2e) > 1 ? `${a.effect.co2e < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e${T("perYear")}` : `CO₂e — ${T("notModelled")}`}</span>
         <span>{Math.abs(a.effect.waste) > 1 ? `${a.effect.waste < 0 ? "−" : "+"}${fmt(lang, Math.abs(a.effect.waste))} kg${T("perYear")}` : `kg — ${T("notModelled")}`}</span>
       </div>
@@ -453,7 +507,7 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
       {a.id === "tgtg" && <p className="small muted">{T("tgtgNote")}</p>}
       {marginalDiffers && marginal && (
         <p className="info small" style={{ margin: "6px 0" }}>
-          {Math.abs(marginal.co2e) <= 1 && Math.abs(marginal.eur) <= 1
+          {Math.abs(marginal.co2e) <= 1 && Math.abs(marginal.waste) <= 1
             ? T("marginalZero")
             : fillT("marginalNote", {
                 marginal: fmt(lang, Math.abs(marginal.co2e)),
@@ -492,7 +546,7 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
 
 const catActions = (state: AppState, cat: CategoryId) =>
   buildActions(state).filter((a) => a.category === cat)
-    .sort((a, b) => Math.abs(b.effect.co2e) + Math.abs(b.effect.eur) - (Math.abs(a.effect.co2e) + Math.abs(a.effect.eur)));
+    .sort((a, b) => Math.abs(b.effect.co2e) + Math.abs(b.effect.waste) - (Math.abs(a.effect.co2e) + Math.abs(a.effect.waste)));
 
 const isTrainVariant = (a: CoachAction) => a.id === "flightTrain" || a.id.startsWith("swap-");
 /** One "Travel by train" card: same-destination and nearer-destination are
@@ -512,7 +566,7 @@ function TrainCard({ actions, variant }: { actions: CoachAction[]; variant: "rep
   );
 }
 const stateOf = (mine: Triple, benchmark: Triple, cat?: CategoryId) => {
-  const regs: Register[] = ["eur", "co2e", "waste"];
+  const regs: Register[] = ["co2e", "waste"];
   const ratios = regs
     .filter((r) => !(cat && (NOT_MODELLED[cat] ?? []).includes(r)))
     .map((r) => (benchmark[r] > 0 ? mine[r] / benchmark[r] : 1));
@@ -527,8 +581,8 @@ function AbsSummary({ now, next, reference, nowLabel, nextLabel }: {
   now: Triple; next: Triple; reference: Triple; nowLabel: string; nextLabel: string;
 }) {
   const { T, lang } = useContext(Ctx)!;
-  const rows: Array<[Register, string]> = [["eur", "€"], ["co2e", "kg CO₂e"], ["waste", "kg"]];
-  const val = (r: Register, v: number) => (r === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} ${r === "co2e" ? "kg CO₂e" : "kg"}`);
+  const rows: Array<[Register, string]> = [["co2e", "kg CO₂e"], ["waste", "kg"]];
+  const val = (r: Register, v: number) => `${fmt(lang, v)} ${r === "co2e" ? "kg CO₂e" : "kg"}`;
   return (
     <div className="abs-summary">
       {rows.map(([r]) => {
@@ -553,10 +607,6 @@ const CAT_TITLE: Record<CategoryId, string> = {
   home: "secHome", food: "secFood", mobility: "secMobility", travel: "secTravel",
   waste: "secWaste", purchases: "secPurchases", pets: "secPets", devices: "secDevices", work: "secWork",
 };
-const CAT_COLOR: Record<CategoryId, string> = {
-  home: "#1b7a43", food: "#7fb069", mobility: "#2a9d8f", travel: "#e9c46a",
-  waste: "#606c38", purchases: "#bc6c25", pets: "#9d4edd", devices: "#457b9d", work: "#888888",
-};
 export interface UiSeries extends ChartSeries { label: string; color: string }
 
 function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
@@ -570,14 +620,14 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
   const rows = buildChartRows(series, register, "ref", focusId);
   const [compCat, setCompCat] = useState<CategoryId | null>(null);
   const comp = absoluteStacked(series, register);
-  const regUnit = (register === "eur" ? "€" : register === "co2e" ? "kg CO₂e" : "kg") + T("perYear");
-  const fmtVal = (v: number) => (register === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} kg`);
+  const regUnit = (register === "co2e" ? "kg CO₂e" : "kg") + T("perYear");
+  const fmtVal = (v: number) => `${fmt(lang, v)} kg`;
   const deltaTxt = (d: number | null) => (d == null ? "" : `${d > 0 ? "+" : ""}${Math.round(d)}%`);
   const deltaCls = (d: number | null) => (d == null ? "muted" : d > 5 ? "delta-up" : d < -5 ? "delta-down" : "muted");
   return (
     <div className="chart">
       <div className="seg" role="group" aria-label={T("chartTitle")}>
-        {([["eur", "regEur"], ["co2e", "regCo2"], ["waste", "regWaste"]] as Array<[Register, string]>).map(([r, k]) => (
+        {([["co2e", "regCo2"], ["waste", "regWaste"]] as Array<[Register, string]>).map(([r, k]) => (
           <button key={r} className={register === r ? "on" : ""} aria-pressed={register === r}
             onClick={() => setRegister(r)}>{T(k)}</button>
         ))}
@@ -688,13 +738,13 @@ function StickyScenarioChart({ series }: { series: UiSeries[] }) {
   const { T, lang, register, setRegister } = useContext(Ctx)!;
   const [open, setOpen] = useState(true);
   const comp = absoluteStacked(series, register);
-  const fmtVal = (v: number) => (register === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} kg`);
+  const fmtVal = (v: number) => `${fmt(lang, v)} kg`;
   return (
     <div className="sticky-chart" data-testid="sticky-chart">
       <div className="sticky-chart-head">
-        <b className="small">{T("totalByCategory")} ({register === "eur" ? "€" : register === "co2e" ? "kg CO₂e" : "kg"}{T("perYear")})</b>
+        <b className="small">{T("totalByCategory")} ({register === "co2e" ? "kg CO₂e" : "kg"}{T("perYear")})</b>
         <div className="seg">
-          {([["eur", "regEur"], ["co2e", "regCo2"], ["waste", "regWaste"]] as Array<[Register, string]>).map(([r, k]) => (
+          {([["co2e", "regCo2"], ["waste", "regWaste"]] as Array<[Register, string]>).map(([r, k]) => (
             <button key={r} className={register === r ? "on" : ""} aria-pressed={register === r}
               onClick={() => setRegister(r)}>{T(k)}</button>
           ))}
@@ -828,13 +878,10 @@ export default function ImpactApp() {
 
   /* ----- scenario (simulation) & promise (commitment): scan never touched ----- */
   const today = new Date().toISOString().slice(0, 10);
-  const scenarioIds = [...new Set([...state.scenarioSelected, ...selectedIds,
-    ...(state.promise?.actions.map((a) => a.id) ?? [])])]
-    .filter((id) => !state.cantDo[id] && buildActions(state).some((a) => a.id === id));
+  const scenarioIds = scenarioActionIds(state);
   const scenarioByCat = simulatedByCategory(state, calc.byCategory, scenarioIds);
   const scenarioSums = planSums(state, scenarioIds);
   const scenarioTotal: Triple = {
-    eur: Math.max(0, calc.total.eur + scenarioSums.eur),
     co2e: Math.max(0, calc.total.co2e + scenarioSums.co2e),
     waste: Math.max(0, calc.total.waste + scenarioSums.waste),
   };
@@ -878,7 +925,6 @@ export default function ImpactApp() {
     .filter((c) => c.register === "co2e").reduce((a, c) => a + c.kg, 0);
   const excessRatio = Object.fromEntries(
     (Object.keys(calc.byCategory) as CategoryId[]).map((c) => [c, Math.max(
-      calc.byCategory[c].eur / Math.max(1, benchmark.byCategory[c].eur),
       calc.byCategory[c].co2e / Math.max(1, benchmark.byCategory[c].co2e),
       calc.byCategory[c].waste / Math.max(1, benchmark.byCategory[c].waste),
     )]),
@@ -979,6 +1025,16 @@ export default function ImpactApp() {
             ))}
           </div>
           <p className="muted" style={{ lineHeight: 1.6 }}>{T("scanIntro")}</p>
+          {(() => {
+            const ids = Object.keys(SECTION_FIELDS);
+            const done = ids.filter((id) => (SECTION_FIELDS[id] ?? []).some((f) => state.touched[f])).length;
+            return (
+              <div className="scan-progress" aria-label={`${done}/${ids.length}`}>
+                <div className="scan-progress-track"><div style={{ width: `${(done / ids.length) * 100}%` }} /></div>
+                <span className="small muted">{done}/{ids.length} {T("scanProgress")}</span>
+              </div>
+            );
+          })()}
 
           <Section id="family" title={T("secFamily")}>
             <div className="field">
@@ -1095,7 +1151,6 @@ export default function ImpactApp() {
                   <Field id="secondCarKm" label={T("secondCarKm")} unit={`km${T("unitPerYear")}`} step={500} />
                 )}
                 <Field id="carShareThresholdKm" label={T("carShareThreshold")} unit={`km${T("unitPerYear")}`} step={500} />
-                <Field id="carShareEurKm" label={T("carShareTariff")} unit="€/km" step={0.1} />
               </>
             )}
             <h4>{T("transitTitle")}</h4>
@@ -1123,16 +1178,7 @@ export default function ImpactApp() {
               </div>
             ))}
             <Field id="hotelNights" label={T("hotelNights")} unit="" />
-            <div className="field">
-              <label>{T("hotelStars")}</label>
-              <div className="seg">
-                {([[0, T("hotelApt")], [2, "2★"], [3, "3★"], [4, "4★"], [5, "5★"]] as const).map(([v, label]) => (
-                  <button key={v} type="button" aria-pressed={i.hotelStars === v}
-                    className={i.hotelStars === v ? "on" : ""}
-                    onClick={() => setInput("hotelStars", v)}>{label}</button>
-                ))}
-              </div>
-            </div>
+            <p className="small muted">{T("hotelStarsNote")}</p>
           </Section>
 
           <Section id="waste" title={T("secWaste")} cat="waste">
@@ -1250,7 +1296,6 @@ export default function ImpactApp() {
             </div>
           </div>
           <p className="small muted">{T("episodicNote")}</p>
-          <p className="small muted">€ · {T("eurPartialNote")}</p>
 
           <div className="card">
             <h2 className="serif" style={{ marginTop: 0 }}>{T("chartTitle")}</h2>
@@ -1272,27 +1317,26 @@ export default function ImpactApp() {
             <p className="muted">{refLabel}</p>
             <div className="grid3">
               {([
-                [T("tripleEur"), calc.total.eur, benchmark.total.eur, true],
-                [T("tripleCo2"), calc.total.co2e, benchmark.total.co2e, false],
-                [T("tripleWaste"), calc.total.waste, benchmark.total.waste, false],
-              ] as Array<[string, number, number, boolean]>).map(([label, v, r, money]) => {
+                [T("tripleCo2"), calc.total.co2e, benchmark.total.co2e],
+                [T("tripleWaste"), calc.total.waste, benchmark.total.waste],
+              ] as Array<[string, number, number]>).map(([label, v, r]) => {
                 const shown = (v * periodFactor) / divisor;
                 const refShown = (r * periodFactor) / divisor;
                 const delta = r > 0 ? Math.round(((v - r) / r) * 100) : 0;
                 return (
                   <div key={label}>
                     <div className="muted small">{label}</div>
-                    <div className="big-num">{money ? fmtEur(lang, shown) : `${fmt(lang, shown)} kg`}</div>
+                    <div className="big-num">{`${fmt(lang, shown)} kg`}</div>
                     <div className={delta > 5 ? "delta-up" : delta < -5 ? "delta-down" : "muted"}>
-                      {delta > 0 ? "+" : ""}{delta}% · {T("ref")} {money ? fmtEur(lang, refShown) : `${fmt(lang, refShown)} kg`}
+                      {delta > 0 ? "+" : ""}{delta}% · {T("ref")} {`${fmt(lang, refShown)} kg`}
                     </div>
                     <div className="bars">
                       <div className="bar-row"><span>{T("yours")}</span>
                         <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.min(100, (v / Math.max(v, r)) * 100)}%`, background: delta > 15 ? "var(--red)" : delta < -10 ? "var(--green)" : "var(--ochre)" }} /></div>
-                        <span>{money ? fmtEur(lang, v / divisor) : fmt(lang, v / divisor)}</span></div>
+                        <span>{fmt(lang, v / divisor)}</span></div>
                       <div className="bar-row"><span>{T("ref")}</span>
                         <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.min(100, (r / Math.max(v, r)) * 100)}%`, background: "var(--muted)" }} /></div>
-                        <span>{money ? fmtEur(lang, r / divisor) : fmt(lang, r / divisor)}</span></div>
+                        <span>{fmt(lang, r / divisor)}</span></div>
                     </div>
                   </div>
                 );
@@ -1415,9 +1459,9 @@ export default function ImpactApp() {
                   <li>{T("promiseStep2")}</li>
                   <li>{T("promiseStep3")}</li>
                 </ol>
-                <p className="small muted">{T("baselineContext")}: {T("seriesNow")} <b>{fmtEur(lang, calc.total.eur)}</b> ·{" "}
+                <p className="small muted">{T("baselineContext")}: {T("seriesNow")}{" "}
                   <b>{fmt(lang, calc.total.co2e)} kg CO₂e</b> · <b>{fmt(lang, calc.total.waste)} kg</b>{T("perYear")}{" "}
-                  ({T("seriesRef")} {fmtEur(lang, benchmark.total.eur)} · {fmt(lang, benchmark.total.co2e)} kg CO₂e · {fmt(lang, benchmark.total.waste)} kg)</p>
+                  ({T("seriesRef")} {fmt(lang, benchmark.total.co2e)} kg CO₂e · {fmt(lang, benchmark.total.waste)} kg)</p>
                 <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                   <button className="btn" onClick={() => goTab("whatif")}>{T("nextWhatif")}</button>
                   <button className="btn ghost" onClick={() => {
@@ -1440,7 +1484,7 @@ export default function ImpactApp() {
             <AbsSummary
               now={promise ? promise.baselineTotal : calc.total}
               next={promise ? promiseProjectedTotal(promise)
-                : { eur: Math.max(0, calc.total.eur + draftSums.eur), co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) }}
+                : { co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) }}
               reference={benchmark.total}
               nowLabel={promise ? T("seriesBaseline") : T("seriesNow")} nextLabel={T("seriesPromise")} />
             <ComparisonChart focusId="promise" vsFirstLabel={promise ? `vs ${T("seriesBaseline")}` : T("vsNow")}
@@ -1452,7 +1496,7 @@ export default function ImpactApp() {
               ] : [
                 { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
                 { id: "promise", label: T("seriesPromise"), color: "#84cc16", byCategory: draftByCat,
-                  total: { eur: Math.max(0, calc.total.eur + draftSums.eur), co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) } },
+                  total: { co2e: Math.max(0, calc.total.co2e + draftSums.co2e), waste: Math.max(0, calc.total.waste + draftSums.waste) } },
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ]}
             />
@@ -1465,13 +1509,11 @@ export default function ImpactApp() {
               <h3 style={{ marginTop: 0 }}>{T("promiseGoal")}{promise ? ` (${promise.deadline})` : ""}</h3>
               {promise && promiseTargetNow ? (
                 <p style={{ fontSize: 18 }}>
-                  −{fmtEur(lang, promiseTargetNow.absolute.eur)} (−{Math.round(promiseTargetNow.pct.eur)}%) ·{" "}
                   −{fmt(lang, promiseTargetNow.absolute.co2e)} kg CO₂e (−{Math.round(promiseTargetNow.pct.co2e)}%) ·{" "}
                   −{fmt(lang, promiseTargetNow.absolute.waste)} kg (−{Math.round(promiseTargetNow.pct.waste)}%)
                 </p>
               ) : (
                 <p style={{ fontSize: 18 }}>
-                  −{fmtEur(lang, Math.abs(draftSums.eur))} (−{calc.total.eur ? Math.round(Math.abs(draftSums.eur) / calc.total.eur * 100) : 0}%) ·{" "}
                   −{fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e (−{calc.total.co2e ? Math.round(Math.abs(draftSums.co2e) / calc.total.co2e * 100) : 0}%) ·{" "}
                   −{fmt(lang, Math.abs(draftSums.waste))} kg (−{calc.total.waste ? Math.round(Math.abs(draftSums.waste) / calc.total.waste * 100) : 0}%)
                 </p>
@@ -1483,7 +1525,6 @@ export default function ImpactApp() {
                     <li key={a.id} style={{ marginBottom: 6 }}>
                       <b>{actionTitle(a.id)}</b>{" "}
                       <span className="muted small">
-                        {a.effect.eur < -1 ? `−${fmtEur(lang, Math.abs(a.effect.eur))} ` : ""}
                         {a.effect.co2e < -1 ? `−${fmt(lang, Math.abs(a.effect.co2e))} kg CO₂e ` : ""}
                         {a.effect.waste < -1 ? `−${fmt(lang, Math.abs(a.effect.waste))} kg` : ""}
                       </span>
@@ -1562,7 +1603,7 @@ export default function ImpactApp() {
             )}
             {JSON.stringify([...draftIds].sort()) !== JSON.stringify([...scenarioIds].sort()) && draftIds.length > 0 && (
               <p className="small muted">{T("draftDiffers")}: {T("youSave")}{" "}
-                {fmtEur(lang, Math.abs(draftSums.eur))} · {fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e ·{" "}
+                {fmt(lang, Math.abs(draftSums.co2e))} kg CO₂e ·{" "}
                 {fmt(lang, Math.abs(draftSums.waste))} kg{T("perYear")}</p>
             )}
             {summary.compensate > 0 && <p className="small muted">🤝 {T("compSeparateNote")}</p>}
@@ -1573,13 +1614,11 @@ export default function ImpactApp() {
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ]}
             />
-            <p className="small muted">€ · {T("eurPartialNote")}</p>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
               <b>{summary.doIt} {T("draftSummaryDo")} · {summary.compensate} {T("draftSummaryComp")}</b>
               {scenarioIds.length > 0 && (
                 <button className="btn small ghost" onClick={() => patch((s) => {
-                  s.scenarioSelected = s.scenarioSelected.filter((id) =>
-                    s.planSelected.includes(id) || s.promise?.actions.some((x) => x.id === id));
+                  s.scenarioSelected = [];
                   return s;
                 })}>
                   {T("resetScenario")}
@@ -1618,7 +1657,7 @@ export default function ImpactApp() {
               <>
                 <span className="totals">
                   {scenarioIds.length} {T(scenarioIds.length === 1 ? "moveWord" : "movesWord")} · {scenarioSums.co2e <= 0 ? "−" : "+"}{fmt(lang, Math.abs(scenarioSums.co2e))} kg CO₂e{T("perYear")} ·{" "}
-                  {scenarioSums.eur <= 0 ? "−" : "+"}{fmtEur(lang, Math.abs(scenarioSums.eur))}{T("perYear")}
+                  {scenarioSums.waste <= 0 ? "−" : "+"}{fmt(lang, Math.abs(scenarioSums.waste))} kg{T("perYear")}
                   {scenarioCommitted ? ` · ${T("inPromiseAlready")}` : ""}
                 </span>
                 {scenarioCommitted ? (
@@ -1956,11 +1995,11 @@ export default function ImpactApp() {
                 <h3 style={{ marginTop: 0 }}>{promiseVerdictNow.due ? T("promiseVerdictFinal") : T("promiseVerdict")}</h3>
                 <table className="src"><tbody>
                   <tr><td>{T("promisedReduction")}</td>
-                    <td>−{fmtEur(lang, promiseVerdictNow.promised.eur)} · −{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} kg</td></tr>
+                    <td>−{fmt(lang, promiseVerdictNow.promised.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.promised.waste)} kg</td></tr>
                   <tr><td>{T("actualReduction")}</td>
-                    <td>−{fmtEur(lang, promiseVerdictNow.actual.eur)} · −{fmt(lang, promiseVerdictNow.actual.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.actual.waste)} kg</td></tr>
+                    <td>−{fmt(lang, promiseVerdictNow.actual.co2e)} kg CO₂e · −{fmt(lang, promiseVerdictNow.actual.waste)} kg</td></tr>
                   <tr><td>{T("keptPct")}</td>
-                    <td>{Math.round(promiseVerdictNow.keptPct.eur)}% € · {Math.round(promiseVerdictNow.keptPct.co2e)}% CO₂e · {Math.round(promiseVerdictNow.keptPct.waste)}% kg</td></tr>
+                    <td>{Math.round(promiseVerdictNow.keptPct.co2e)}% CO₂e · {Math.round(promiseVerdictNow.keptPct.waste)}% kg</td></tr>
                 </tbody></table>
                 <ul>
                   {promiseVerdictNow.actions.map((a) => (

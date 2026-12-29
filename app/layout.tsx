@@ -6,7 +6,7 @@ import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 export const metadata: Metadata = {
   title: `${APP_NAME} — ${APP_TAGLINE.en}`,
   description:
-    "Free household coach for euros, CO₂e and kilos of waste. Anonymous scan for Germany and Italy, official factors, no account, data stays on your device.",
+    "Free household coach for CO₂e and kilos of waste. Anonymous scan for Germany and Italy, official factors, no account, data stays on your device.",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [

@@ -174,7 +174,7 @@ describe("comparison chart data", () => {
     const s = defaultState();
     const calc = calculate(s.country, s.inputs, s.devices);
     const ref = referenceCalc(s.country, 3, "medium");
-    for (const register of ["eur", "co2e", "waste"] as const) {
+    for (const register of ["co2e", "waste"] as const) {
       const comp = compositionShares([
         { id: "you", byCategory: calc.byCategory, total: calc.total },
         { id: "ref", byCategory: ref.byCategory, total: ref.total },
@@ -261,7 +261,6 @@ describe("why helpers: localised, derivation matches model, read-only", () => {
     const sum = sumContributors(list);
     expect(sum.co2e).toBeCloseTo(calc.byCategory.devices.co2e, 6);
     expect(sum.waste).toBeCloseTo(calc.byCategory.devices.waste, 6);
-    expect(sum.eur).toBeCloseTo(calc.byCategory.devices.eur, 6);
     expect(list[0].id).toBe("tv");
     expect(list[0].co2e).toBeCloseTo(770 / 9, 6);
     const phone = list.find((c) => c.id === "phone")!;

@@ -99,10 +99,6 @@ export default function Landing() {
 
           <div className="triple">
             <div className="triple-card">
-              <span className="dot" style={{ background: "var(--ochre)" }} /><b>{T("tripleEur")}</b>
-              <div className="big">€</div><p>{T("tripleEurSub")}</p>
-            </div>
-            <div className="triple-card">
               <span className="dot" style={{ background: "var(--olive)" }} /><b>{T("tripleCo2")}</b>
               <div className="big">kg CO₂e</div><p>{T("tripleCo2Sub")}</p>
             </div>

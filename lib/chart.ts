@@ -1,11 +1,11 @@
 /**
  * Pure data for the comparison chart used in Results, What if… and Promise.
- * One ledger at a time (€ / CO₂e / kg waste); categories ordered by excess
+ * One ledger at a time (CO₂e / kg waste); categories ordered by excess
  * of the first ("now") series vs the reference series.
  */
 import type { CategoryId, Triple } from "./model";
 
-export type Register = "eur" | "co2e" | "waste";
+export type Register = "co2e" | "waste";
 
 export interface ChartSeries {
   id: string;
@@ -32,11 +32,9 @@ export interface ChartRow {
 
 /** Registers a category does not model — shown as "not modelled", never 0. */
 export const NOT_MODELLED: Partial<Record<CategoryId, Register[]>> = {
-  // € only modelled where derived from declared tariffs (home energy);
-  // spend inputs that do not help CO2 are not asked, never invented.
-  home: ["waste"], food: ["eur", "waste"], mobility: ["eur", "waste"],
-  travel: ["eur", "waste"], waste: ["eur", "co2e"],
-  purchases: ["eur", "co2e"], pets: ["eur", "co2e"], devices: ["eur"],
+  home: ["waste"], food: ["waste"], mobility: ["waste"],
+  travel: ["waste"], waste: ["co2e"],
+  purchases: ["co2e"], pets: ["co2e"], devices: [],
 };
 
 export const CHART_CATEGORIES: CategoryId[] = [
