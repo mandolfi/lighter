@@ -1944,11 +1944,35 @@ export default function ImpactApp() {
             reference={benchmark.total}
             nowLabel={T("seriesNow")}
             nextLabel={draftIds.length > 0 ? T("seriesPromise") : T("seriesScenario")} />
+          <nav className="lever-nav" aria-label={T("leversTitle")} data-testid="lever-nav">
+            {([
+              ["levers-compensa", T("navCompCo2")],
+              ["levers-plastic", T("navPlastic")],
+              ["levers-trees", T("navTrees")],
+              ["levers-enabling", `🌱 ${T("leversEnabling")}`],
+              ["levers-advice", `💡 ${T("leversAdvice")}`],
+            ] as const).map(([target, label]) => (
+              <button key={target} type="button" className="btn small ghost" data-lever-nav={target}
+                onClick={() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="card plastic-box" data-testid="plastic-box">
+            <h3 style={{ marginTop: 0 }}>{T("plasticBoxTitle")}</h3>
+            <p>{T("plasticBoxSub")
+              .replace("{waste}", fmt(lang, calc.total.waste))
+              .replace("{plastic}", fmt(lang, plasticStreamKg))}</p>
+            <button type="button" className="btn" data-go-plastic="1"
+              onClick={() => document.getElementById("levers-plastic")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              {T("goPlasticLevers")}
+            </button>
+          </div>
           <h2 className="serif">{T("leversTitle")}</h2>
           <p className="levers-count">{T("leversCount").replace("{n}", String(leverCardCount))}</p>
           <p className="muted">{T("leversSub")} {T("leversCountSub")}</p>
 
-          <section className="lever-group" aria-label={T("leversEnabling")}>
+          <section className="lever-group" id="levers-enabling" aria-label={T("leversEnabling")}>
             <h3>🌱 {T("leversEnabling")}</h3>
             {leverCategories.map((cat) => {
               const list = allServices.filter((sv) => sv.role === "reduce" && sv.category === cat);
@@ -2086,7 +2110,7 @@ export default function ImpactApp() {
                 {COMP_PROVIDERS.filter((pr) => pr.register === "co2e").map(providerCard)}
               </div>
 
-              <h4 className="lever-cat" data-testid="waste-register">{T("wasteRegisterTitle")}</h4>
+              <h4 className="lever-cat" id="levers-plastic" data-testid="waste-register">{T("wasteRegisterTitle")}</h4>
               <AbsSummary now={calc.total}
                 next={draftIds.length > 0 ? pView.total : scenarioTotal}
                 reference={benchmark.total}
@@ -2110,7 +2134,7 @@ export default function ImpactApp() {
                 {COMP_PROVIDERS.filter((pr) => pr.register === "plastic").map(providerCard)}
               </div>
 
-              <h4 className="lever-cat">{T("compRegisterTrees")}</h4>
+              <h4 className="lever-cat" id="levers-trees">{T("compRegisterTrees")}</h4>
               <div className="field">
                 <label>{T("compTreesLabel")}</label>
                 <div className="stepper">
@@ -2156,7 +2180,7 @@ export default function ImpactApp() {
             </div>
           </section>
 
-          <section className="lever-group" aria-label={T("leversAdvice")}>
+          <section className="lever-group" id="levers-advice" aria-label={T("leversAdvice")}>
             <h3>💡 {T("leversAdvice")}</h3>
             {leverCategories.map((cat) => {
               const list = allServices.filter((sv) => sv.role === "advice" && sv.category === cat);

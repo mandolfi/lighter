@@ -298,3 +298,7 @@ details.section-card[open] .sec-chevron{transform:rotate(180deg)}
 .comp-seg.residual{background:#2f9e44}
 .residual-caption{margin:6px 0 0;line-height:1.45}
 button.info-link{width:100%;text-align:left;cursor:pointer;font:inherit}
+
+.lever-nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.plastic-box{border:2px solid var(--olive,#606c38)}
+[id^="levers-"]{scroll-margin-top:190px}
