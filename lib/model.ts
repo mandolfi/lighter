@@ -661,25 +661,74 @@ export function calculate(country: Country, i: Inputs, devices: Record<string, D
  * people (preset = 3) × level factor. Declared prototype profile in UI,
  * NOT an official statistic. Official anchors shown separately.
  */
-export function referenceCalc(country: Country, people: number, level: Level): CalcResult {
+/**
+ * Reference profile inputs — a modelled household, NOT an official statistic.
+ * The old model scaled every input linearly per person (a 4-person family
+ * heating 33% more, driving 14,667 km, taking 1.33 flights): implausible.
+ * Now: per-person quantities (food, items) scale with people; shared
+ * household quantities (electricity, heating, waste bags, spend) scale with
+ * sqrt(people/3) — economies of scale, declared assumption; one car at
+ * preset km, trip counts fixed with everyone travelling, hotel nights fixed.
+ * Level moves discretionary spend/travel mildly, never heating linearly.
+ * Anchor check (DE, 4 people, medium): home ~3.7 t CO2e household
+ * (12,700 kWh gas + 3,200 kWh grid) vs UBA housing+electricity 2.5 t/person
+ * on a wider perimeter (incl. construction); total ~10.5 t on this app's
+ * perimeter vs UBA 9.8 t/person incl. public infrastructure and embodied
+ * consumption this app does not model. Declared in the UI next to the chart.
+ */
+export function referenceInputs(country: Country, people: number, level: Level): Inputs {
   const base = presetInputs(country);
-  const scale = (people / 3) * LEVEL_FACTOR[level];
-  const scaled: Inputs = { ...base, people, travelPeople: people };
-  const numericKeys = Object.keys(base) as Array<keyof Inputs>;
-  for (const k of numericKeys) {
-    const v = base[k];
-    if (typeof v === "number" && !["people", "travelPeople", "transitPeople", "hotelStars",
-      "electricityEurPerKwh", "heatingEurPerKwh", "kmNational", "kmContinental",
-      "kmIntercontinental", "costNationalEur", "costContinentalEur",
-      "costIntercontinentalEur", "kgBagResidual", "kgBagBio", "kgBagGlass",
-      "kgBagPlastic", "kgBagPaper", "kgBagMetal", "transitTripKm",
-      "transitDaysYear", "standbyWatts", "indoorTempC", "washTempC", "carsCount",
-      "carShareThresholdKm", "carShareEurKm"].includes(k)) {
-      (scaled as unknown as Record<string, number>)[k] = v * scale;
-    }
-  }
-  scaled.transitPeople = Math.max(1, Math.round(people / 2));
-  return calculate(country, scaled, defaultDevices());
+  const perPerson = people / 3;
+  const shared = Math.sqrt(Math.max(people, 1) / 3);
+  const lf = LEVEL_FACTOR[level];
+  const homeLevel = level === "essential" ? 0.9 : level === "comfort" ? 1.1 : level === "luxus" ? 1.25 : 1;
+  const scaled: Inputs = {
+    ...base,
+    people,
+    travelPeople: people,
+    transitPeople: Math.max(1, Math.round(people / 2)),
+    electricityKwh: Math.round(base.electricityKwh * shared * homeLevel),
+    heatingKwh: Math.round(base.heatingKwh * shared * homeLevel),
+    beefKgWeek: base.beefKgWeek * perPerson,
+    porkKgWeek: base.porkKgWeek * perPerson,
+    poultryKgWeek: base.poultryKgWeek * perPerson,
+    cheeseKgWeek: base.cheeseKgWeek * perPerson,
+    milkLWeek: base.milkLWeek * perPerson,
+    eggsWeek: Math.round(base.eggsWeek * perPerson),
+    breadKgWeek: base.breadKgWeek * perPerson,
+    legumesKgWeek: base.legumesKgWeek * perPerson,
+    foodSpendEurMonth: Math.round(base.foodSpendEurMonth * shared * (0.7 + 0.3 * lf)),
+    carsCount: 1,
+    carKm: Math.round(base.carKm * (0.75 + 0.25 * lf)),
+    carCostEurMonth: base.carCostEurMonth,
+    transitCostEurMonth: Math.round(base.transitCostEurMonth * shared),
+    tripsNational: base.tripsNational,
+    tripsContinental: base.tripsContinental,
+    tripsIntercontinental: level === "luxus" ? 1 : base.tripsIntercontinental,
+    hotelNights: Math.round(base.hotelNights * (level === "essential" ? 0.7 : level === "comfort" ? 1.4 : level === "luxus" ? 2 : 1)),
+    bagsResidual: base.bagsResidual * shared,
+    bagsBio: base.bagsBio * shared,
+    bagsGlass: base.bagsGlass * shared,
+    bagsPlastic: base.bagsPlastic * shared,
+    bagsPaper: base.bagsPaper * shared,
+    bagsMetal: base.bagsMetal * shared,
+    wasteFeeEurMonth: Math.round(base.wasteFeeEurMonth * shared),
+    clothesItems: Math.round(base.clothesItems * perPerson * lf),
+    electronicsItems: Math.round(base.electronicsItems * perPerson * lf),
+    furnitureItems: Math.round(base.furnitureItems * shared * lf),
+    otherItems: Math.round(base.otherItems * perPerson * lf),
+    purchasesEurMonth: Math.round(base.purchasesEurMonth * shared * lf),
+    petsEurMonth: base.petsEurMonth,
+    petsKgYear: base.petsKgYear,
+    secondHomeEurMonth: base.secondHomeEurMonth,
+    secondHomeKwh: base.secondHomeKwh,
+    washCyclesWeek: Math.round(base.washCyclesWeek * shared),
+  };
+  return scaled;
+}
+
+export function referenceCalc(country: Country, people: number, level: Level): CalcResult {
+  return calculate(country, referenceInputs(country, people, level), defaultDevices());
 }
 
 /* ------------------------------------------------------------------ */

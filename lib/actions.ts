@@ -72,15 +72,29 @@ export function swapOptions(state: AppState): SwapOption[] {
 }
 
 /** Source trip for a destination swap: the flight leg with most CO₂e. */
-export function swapSource(i: Inputs): { kind: "national" | "continental" | "intercontinental"; trips: number; km: number; cost: number } | null {
-  const legs = [
+export interface TripLeg {
+  kind: "national" | "continental" | "intercontinental";
+  trips: number; km: number; cost: number; mode: Inputs["modeNational"];
+}
+export function tripLegs(i: Inputs): TripLeg[] {
+  return [
     { kind: "national" as const, trips: i.tripsNational, km: i.kmNational, cost: i.costNationalEur, mode: i.modeNational },
     { kind: "continental" as const, trips: i.tripsContinental, km: i.kmContinental, cost: i.costContinentalEur, mode: i.modeContinental },
     { kind: "intercontinental" as const, trips: i.tripsIntercontinental, km: i.kmIntercontinental, cost: i.costIntercontinentalEur, mode: i.modeIntercontinental },
-  ].filter((l) => l.mode === "flight" && l.trips > 0 && i.travelPeople > 0);
-  if (!legs.length) return null;
-  return legs.sort((a, b) => b.trips * b.km - a.trips * a.km)[0];
+  ].filter((l) => l.trips > 0 && i.travelPeople > 0);
 }
+/** Largest flight leg (for flight→train and destination swap from a flight). */
+export function swapSource(i: Inputs): TripLeg | null {
+  const legs = tripLegs(i).filter((l) => l.mode === "flight");
+  return legs.length ? legs.sort((a, b) => b.trips * b.km - a.trips * a.km)[0] : null;
+}
+/** Largest trip whatever the mode: frequency/swap still save after flight→train. */
+export function largestTrip(i: Inputs): TripLeg | null {
+  const legs = tripLegs(i);
+  return legs.length ? legs.sort((a, b) => b.trips * b.km - a.trips * a.km)[0] : null;
+}
+const legFactor = (mode: TripLeg["mode"]) =>
+  mode === "flight" ? FLIGHT_CO2E_PKM : mode === "train" ? TRAIN_PKM : mode === "bus" ? 0.10385 : 0.19;
 
 const FLIGHT_CO2E_PKM = 0.15 * 1.7;
 const TRAIN_PKM = 0.03546;
@@ -224,15 +238,19 @@ export function buildActions(state: AppState): CoachAction[] {
     });
   }
 
-  /* Travel — destination swap first, alternatives mutually exclusive */
-  const src = swapSource(i);
+  /* Travel — swap / frequency / flight→train interact on the same trip:
+     the scenario engine applies them sequentially and declares marginals. */
+  const src = largestTrip(i);
+  const flightSrc = swapSource(i);
   if (src) {
     for (const opt of swapOptions(state)) {
       const km = state.swapChoice === opt.id && state.swapKm != null ? state.swapKm : opt.km;
       const cost = state.swapChoice === opt.id && state.swapCostEur != null ? state.swapCostEur : opt.costEur;
       if (km >= src.km * 0.95) continue;
       const people = i.travelPeople;
-      const co2Saving = people * (src.km * FLIGHT_CO2E_PKM - km * TRAIN_PKM);
+      const co2Saving = src.mode === "car"
+        ? src.km * 0.19 - people * km * TRAIN_PKM
+        : people * (src.km * legFactor(src.mode) - km * TRAIN_PKM);
       const eurSaving = people * (src.cost - cost);
       push({
         id: `swap-${opt.id}`, category: "travel", effort: "medium", altGroup: "travelAlt",
@@ -251,9 +269,11 @@ export function buildActions(state: AppState): CoachAction[] {
         },
       });
     }
-    // Frequency: long trip every 2 years
+    // Frequency: long trip every 2 years (any mode: still saves after flight→train)
     if (src.trips >= 1) {
-      const co2Saving = 0.5 * i.travelPeople * src.km * FLIGHT_CO2E_PKM;
+      const co2Saving = src.mode === "car"
+        ? 0.5 * src.km * 0.19
+        : 0.5 * i.travelPeople * src.km * legFactor(src.mode);
       const eurSaving = 0.5 * i.travelPeople * src.cost;
       push({
         id: "freq", category: "travel", effort: "hard", altGroup: "travelAlt",
@@ -270,7 +290,8 @@ export function buildActions(state: AppState): CoachAction[] {
       });
     }
     // Same destination, train instead of flight (continental/national only realistic)
-    if (src.kind !== "intercontinental") {
+    if (flightSrc && flightSrc.kind !== "intercontinental") {
+      const src = flightSrc;
       const co2Saving = src.trips * i.travelPeople * src.km * (FLIGHT_CO2E_PKM - TRAIN_PKM);
       push({
         id: "flightTrain", category: "travel", effort: "medium", altGroup: "travelAlt",
@@ -423,19 +444,38 @@ export function otherMoves(state: AppState, ref: Triple): CoachAction[] {
     .slice(0, 6);
 }
 
-/** Sum selected plan effects once; travel alternatives never double-count. */
+/**
+ * Sequential scenario engine: actions apply in the order the user tried
+ * them, each rebuilt on the state left by the previous ones. The marginal
+ * effect of an action can therefore be smaller than standalone (same trip
+ * already taken by train, heating already lowered) — declared in the UI,
+ * never a silent zero. No altGroup skipping: stacking always moves totals
+ * by the true marginal, or the action no longer exists (marginal zero).
+ */
+export function marginalEffects(
+  state: AppState, selectedIds: string[],
+): Map<string, Triple> {
+  const out = new Map<string, Triple>();
+  let cur = clone(state);
+  const ids = [...new Set(selectedIds)];
+  // Destination swaps are alternative destinations for the same trip:
+  // only the last one tried counts, earlier ones are superseded (declared).
+  const lastSwap = [...ids].reverse().find((id) => id.startsWith("swap-"));
+  for (const id of ids) {
+    if (id.startsWith("swap-") && id !== lastSwap) { out.set(id, zeroTriple()); continue; }
+    const a = buildActions(cur).find((x) => x.id === id);
+    if (!a) { out.set(id, zeroTriple()); continue; }
+    out.set(id, a.effect);
+    cur = a.apply(cur);
+  }
+  return out;
+}
+
+/** Sum of sequential marginal effects — stacking never double-counts. */
 export function planSums(state: AppState, selectedIds: string[]): Triple {
-  const all = buildActions(state);
-  const seenGroups = new Set<string>();
   let sum = zeroTriple();
-  for (const id of selectedIds) {
-    const a = all.find((x) => x.id === id);
-    if (!a) continue;
-    if (a.altGroup) {
-      if (seenGroups.has(a.altGroup)) continue;
-      seenGroups.add(a.altGroup);
-    }
-    sum = { eur: sum.eur + a.effect.eur, co2e: sum.co2e + a.effect.co2e, waste: sum.waste + a.effect.waste };
+  for (const eff of marginalEffects(state, selectedIds).values()) {
+    sum = { eur: sum.eur + eff.eur, co2e: sum.co2e + eff.co2e, waste: sum.waste + eff.waste };
   }
   return sum;
 }
@@ -485,26 +525,17 @@ export function totalsAfter(state: AppState): Triple {
   return calculate(state.country, state.inputs, state.devices).total;
 }
 
-/** Effects summed per category; travel alternatives count once. Pure: inputs untouched. */
+/** Sequential marginal effects summed per category. Pure: inputs untouched. */
 export function sumsByCategory(
   state: AppState, selectedIds: string[],
 ): Record<CategoryId, Triple> {
-  const all = buildActions(state);
-  const seenGroups = new Set<string>();
+  const cats = new Map(buildActions(state).map((a) => [a.id, a.category]));
   const out = {} as Record<CategoryId, Triple>;
-  for (const id of selectedIds) {
-    const a = all.find((x) => x.id === id);
-    if (!a) continue;
-    if (a.altGroup) {
-      if (seenGroups.has(a.altGroup)) continue;
-      seenGroups.add(a.altGroup);
-    }
-    const cur = out[a.category] ?? zeroTriple();
-    out[a.category] = {
-      eur: cur.eur + a.effect.eur,
-      co2e: cur.co2e + a.effect.co2e,
-      waste: cur.waste + a.effect.waste,
-    };
+  for (const [id, eff] of marginalEffects(state, selectedIds)) {
+    const cat = cats.get(id);
+    if (!cat) continue;
+    const cur = out[cat] ?? zeroTriple();
+    out[cat] = { eur: cur.eur + eff.eur, co2e: cur.co2e + eff.co2e, waste: cur.waste + eff.waste };
   }
   return out;
 }

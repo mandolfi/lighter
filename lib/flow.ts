@@ -9,7 +9,7 @@
  */
 import type { AppState, FreeCompensation } from "./model";
 import {
-  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg, compensationCostUsd,
+  COMP_PROVIDERS, CoachAction, buildActions, compensationCostKg, compensationCostUsd, marginalEffects,
 } from "./actions";
 import {
   PromiseCompensation, checkinDates, modifyPromise,
@@ -47,11 +47,16 @@ const defaultProvider = (register: CompRegister) =>
 /** Residual lines for every action marked "Compensate it", exact kg per register. */
 export function compensationLines(state: AppState): CompensationLine[] {
   const lines: CompensationLine[] = [];
+  // Residuals are sequential marginals: two can't-do moves on the same trip
+  // never compensate the same kilos twice.
+  const marginals = marginalEffects(state,
+    buildActions(state).filter((a) => state.cantDo[a.id]).map((a) => a.id));
   for (const a of buildActions(state)) {
     if (!state.cantDo[a.id]) continue;
+    const eff = marginals.get(a.id) ?? a.effect;
     const residuals: Array<[CompRegister, number]> = [
-      ["co2e", Math.abs(a.effect.co2e)],
-      ["waste", Math.abs(a.effect.waste)],
+      ["co2e", Math.abs(eff.co2e)],
+      ["waste", Math.abs(eff.waste)],
     ];
     for (const [register, kg] of residuals) {
       if (kg <= 1) continue;
@@ -178,7 +183,10 @@ export function chooseDoIt(state: AppState, action: CoachAction, today: string):
   if (s.promise) {
     s.promise = chosen
       ? modifyPromise(s.promise, today, undefined, action.id)
-      : modifyPromise(s.promise, today, { id: action.id, category: action.category, effect: action.effect });
+      : modifyPromise(s.promise, today, {
+          id: action.id, category: action.category,
+          effect: marginalEffects(s, [...s.promise.actions.map((x) => x.id), action.id]).get(action.id) ?? action.effect,
+        });
   } else {
     s.planSelected = chosen
       ? s.planSelected.filter((x) => x !== action.id)
@@ -220,9 +228,15 @@ export function chooseCompensate(state: AppState, action: CoachAction, today: st
 /** Try/remove a pure simulation move (never a commitment, never the scan). */
 export function toggleTry(state: AppState, actionId: string): AppState {
   const s = clone(state);
-  s.scenarioSelected = s.scenarioSelected.includes(actionId)
-    ? s.scenarioSelected.filter((x) => x !== actionId)
-    : [...s.scenarioSelected, actionId];
+  if (s.scenarioSelected.includes(actionId)) {
+    s.scenarioSelected = s.scenarioSelected.filter((x) => x !== actionId);
+  } else {
+    // Destination swaps replace each other (same trip, different destination).
+    const base = actionId.startsWith("swap-")
+      ? s.scenarioSelected.filter((x) => !x.startsWith("swap-"))
+      : s.scenarioSelected;
+    s.scenarioSelected = [...base, actionId];
+  }
   return s;
 }
 
@@ -240,10 +254,12 @@ export function commitScenario(state: AppState, today: string): AppState {
     for (const id of current) {
       if (!tried.includes(id)) s.promise = modifyPromise(s.promise, today, undefined, id);
     }
+    const marginals = marginalEffects(s, tried);
     for (const id of tried) {
       if (!current.includes(id)) {
         const a = buildActions(s).find((x) => x.id === id)!;
-        s.promise = modifyPromise(s.promise, today, { id: a.id, category: a.category, effect: a.effect });
+        s.promise = modifyPromise(s.promise, today,
+          { id: a.id, category: a.category, effect: marginals.get(id) ?? a.effect });
       }
     }
   } else {

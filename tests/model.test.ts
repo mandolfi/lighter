@@ -101,16 +101,19 @@ describe("coach preconditions & plan", () => {
     expect(Math.abs(top[0].effect.co2e)).toBeGreaterThan(3000);
   });
 
-  it("plan sums count travel alternatives once (no double count)", () => {
+  it("travel moves stack sequentially without double counting the same trip", () => {
     const s = defaultState();
     s.inputs.postcode = "80331";
     s.inputs.tripsIntercontinental = 1;
     s.inputs.travelPeople = 4;
     const swaps = buildActions(s).filter((a) => a.altGroup === "travelAlt");
     expect(swaps.length).toBeGreaterThan(1);
-    const all = planSums(s, swaps.map((a) => a.id));
-    const best = planSums(s, [swaps[0].id]);
-    expect(all.co2e).toBe(best.co2e);
+    const swapIds = swaps.filter((a) => a.id.startsWith("swap-")).map((a) => a.id);
+    // alternative destinations: only the last swap counts
+    expect(planSums(s, swapIds).co2e).toBe(planSums(s, [swapIds[swapIds.length - 1]]).co2e);
+    // but swap + frequency stack (frequency saves on the swapped trip)
+    expect(planSums(s, [swapIds[0], "freq"]).co2e)
+      .toBeLessThan(planSums(s, [swapIds[0]]).co2e - 10);
   });
 
   it("can't-do leaves top-3 and promotes the next move", () => {

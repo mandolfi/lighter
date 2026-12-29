@@ -299,9 +299,13 @@ describe("scenario model: try per action, commit all at the end", () => {
     const s = defaultState();
     const swaps = buildActions(s).filter((a) => a.altGroup === "travelAlt").map((a) => a.id);
     const sums = planSums(s, ["thermo", "led", ...swaps]);
-    const thermo = buildActions(s).find((a) => a.id === "thermo")!;
-    const led = buildActions(s).find((a) => a.id === "led")!;
-    const firstSwap = buildActions(s).find((a) => a.id === swaps[0])!;
-    expect(sums.co2e).toBeCloseTo(thermo.effect.co2e + led.effect.co2e + firstSwap.effect.co2e, 5);
+    const { marginalEffects } = await import("@/lib/actions");
+    const marginals = marginalEffects(s, ["thermo", "led", ...swaps]);
+    const expected = ["thermo", "led", ...swaps]
+      .reduce((acc, id) => acc + marginals.get(id)!.co2e, 0);
+    expect(sums.co2e).toBeCloseTo(expected, 5);
+    // stacking actually moves beyond the first travel move alone
+    const lastSwap = swaps.filter((x) => x.startsWith("swap-")).pop()!;
+    expect(sums.co2e).toBeLessThan(planSums(s, ["thermo", "led", lastSwap]).co2e);
   });
 });

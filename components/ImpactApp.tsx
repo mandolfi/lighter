@@ -8,12 +8,12 @@ import {
   AppState, CAR_FACTOR, CategoryId, Country, DEVICES, FACTORS, GRID_FACTOR,
   GREEN_TARIFF_FACTOR, HEAT_FACTOR, ITEM_KG, Inputs, Lang, Level, TRANSIT_FACTOR,
   Triple, anchorsFor, calculate, defaultState, foodFactors, hotelFactorFor, inferCarsCount,
-  placeForPostcode, presetInputs, referenceCalc, travelPkm, wasteBagKgYear,
+  placeForPostcode, presetInputs, referenceCalc, referenceInputs, travelPkm, wasteBagKgYear,
 } from "@/lib/model";
 import { deviceContributors } from "@/lib/helper";
 import {
   ALREADY_DONE_KEYS, COMP_PROVIDERS, CoachAction, HABITS, actionScore, alreadyDone, buildActions,
-  compensationCostKg, planSums, simulatedByCategory, topMoves,
+  compensationCostKg, marginalEffects, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import {
   STEPS, Step, addFreeCompensation, chooseCompensate, commitScenario, compensationLines,
@@ -383,6 +383,14 @@ function ActionCard({ a, rank, variant = "report" }: {
   const titleKey = a.id.startsWith("swap-") ? `swap_${a.id.slice(5)}` : `act_${a.id}`;
   const how = howSteps(lang, a.id, state.country);
   const title = a.id === "hotel3" ? `Hotel ${String(a.derivation.stars)}★ → 3★` : T(titleKey);
+  // Sequential marginal: what this move adds given the others already tried.
+  const scenarioIdsAll = [...new Set([...state.scenarioSelected, ...state.planSelected,
+    ...(state.promise?.actions.map((x) => x.id) ?? [])])];
+  const marginal = inScenario ? marginalEffects(state, scenarioIdsAll).get(a.id) : undefined;
+  const marginalDiffers = marginal != null && scenarioIdsAll.length > 1 &&
+    (Math.abs(marginal.co2e - a.effect.co2e) > 1 || Math.abs(marginal.eur - a.effect.eur) > 1);
+  const fillT = (key: string, vals: Record<string, string>) =>
+    Object.entries(vals).reduce((s, [k, v]) => s.replace(`{${k}}`, v), T(key));
   return (
     <div className={`action${chosen ? " chosen" : ""}${isComp ? " compensate" : ""}`}>
       <h4>{rank ? `${rank}. ` : ""}{title}{" "}
@@ -420,6 +428,16 @@ function ActionCard({ a, rank, variant = "report" }: {
       )}
       {a.id.startsWith("swap-") && <p className="small muted">{T("swapNote")} ({String(a.derivation.km)} km, {fmtEur(lang, Number(a.derivation.cost))}{T("perPersonShort")}, {T(a.derivation.basis === "from" ? "priceFrom" : "priceAssumption")})</p>}
       {a.id === "tgtg" && <p className="small muted">{T("tgtgNote")}</p>}
+      {marginalDiffers && marginal && (
+        <p className="info small" style={{ margin: "6px 0" }}>
+          {Math.abs(marginal.co2e) <= 1 && Math.abs(marginal.eur) <= 1
+            ? T("marginalZero")
+            : fillT("marginalNote", {
+                marginal: fmt(lang, Math.abs(marginal.co2e)),
+                alone: fmt(lang, Math.abs(a.effect.co2e)),
+              })}
+        </p>
+      )}
       <b className="small">{T("howTo")}</b>
       <ul>{how.map((h, idx) => <li key={idx}>{h}</li>)}</ul>
       <p className="small">{T("helpsYou")}: <a href={a.enabler.url} target="_blank" rel="noreferrer">{a.enabler.name} ↗</a></p>
@@ -502,7 +520,10 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
   series: UiSeries[]; onTapCategory?: (c: CategoryId) => void;
   focusId?: string; vsFirstLabel?: string;
 }) {
-  const { T, lang, register, setRegister } = useContext(Ctx)!;
+  const { T, lang, register, setRegister, state } = useContext(Ctx)!;
+  const refIn = referenceInputs(state.country, state.inputs.people, state.level);
+  const fillRef = (key: string, vals: Record<string, string>) =>
+    Object.entries(vals).reduce((s, [k, v]) => s.replace(`{${k}}`, v), T(key));
   const rows = buildChartRows(series, register, "ref", focusId);
   const [compCat, setCompCat] = useState<CategoryId | null>(null);
   const comp = absoluteStacked(series, register);
@@ -602,6 +623,19 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
         </div>
       </div>
       {onTapCategory && <p className="small muted">{T("chartTapHint")}</p>}
+      <details className="small" style={{ marginTop: 8 }}>
+        <summary>{T("refWhatTitle")}</summary>
+        <p className="muted" style={{ margin: "6px 0 0" }}>
+          {fillRef("refWhatBody", {
+            people: String(refIn.people),
+            elec: fmt(lang, refIn.electricityKwh),
+            heat: fmt(lang, refIn.heatingKwh),
+            carKm: fmt(lang, refIn.carKm),
+            trips: fmt(lang, refIn.tripsNational + refIn.tripsContinental + refIn.tripsIntercontinental),
+            nights: fmt(lang, refIn.hotelNights),
+          })}
+        </p>
+      </details>
     </div>
   );
 }
@@ -721,12 +755,13 @@ export default function ImpactApp() {
   const draftSums = planSums(state, draftIds);
   const promise = state.promise;
   const declarePromise = () => {
+    const marginals = marginalEffects(state, draftIds);
     const acts = buildActions(state).filter((a) => draftIds.includes(a.id));
     if (!acts.length && !includedCompensationLines(state).length) return;
     patch((s) => {
       s.promise = createPromise(
         today,
-        acts.map((a) => ({ id: a.id, category: a.category, effect: a.effect })),
+        acts.map((a) => ({ id: a.id, category: a.category, effect: marginals.get(a.id) ?? a.effect })),
         calc.total, calc.byCategory,
         toPromiseCompensations(includedCompensationLines(s)),
       );
