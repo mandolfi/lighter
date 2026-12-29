@@ -244,6 +244,33 @@ export function chooseCompensate(state: AppState, action: CoachAction, today: st
   return s;
 }
 
+/** Mark for compensation WITHOUT toggling off an already-marked move.
+ *  UI navigation uses this: tapping "Compensate it" on a marked card goes
+ *  to Other levers; unmarking happens there, never by trapping the user. */
+export function markCompensate(state: AppState, action: CoachAction, today: string): AppState {
+  return state.cantDo[action.id] ? clone(state) : chooseCompensate(state, action, today);
+}
+
+/** Unmark a "Compensate it" move from Other levers. */
+export function unmarkCompensate(state: AppState, actionId: string, today: string): AppState {
+  const s = clone(state);
+  delete s.cantDo[actionId];
+  syncPromiseCompensations(s, today);
+  return s;
+}
+
+/** Exact residual focus for one marked move (sequential marginals). */
+export function compensationFocus(state: AppState, actionId: string): {
+  actionId: string; kgCo2e: number; kgWaste: number;
+} {
+  const lines = compensationLines(state).filter((l) => l.actionId === actionId);
+  return {
+    actionId,
+    kgCo2e: lines.find((l) => l.register === "co2e")?.kg ?? 0,
+    kgWaste: lines.find((l) => l.register === "waste")?.kg ?? 0,
+  };
+}
+
 /**
  * The scenario is EXACTLY the moves currently tried in What if… — committed
  * (draft/declared promise) moves are NOT force-included. Bug 2026-12-29:

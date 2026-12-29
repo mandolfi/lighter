@@ -16,21 +16,21 @@ import {
   compensationCostKg, leaveOneOutMarginal, marginalEffects, planSums, simulatedByCategory, topMoves,
 } from "@/lib/actions";
 import {
-  STEPS, Step, addFreeCompensation, chooseCompensate, commitScenario, compensationLines,
+  STEPS, Step, addFreeCompensation, commitScenario, compensationFocus, compensationLines,
   compensationPresets, compensationTotals, draftSummary, freeCompensationLines,
-  includedCompensationLines, migrateDraft, nextCheckpoint, pruneInvalidDraft,
+  includedCompensationLines, markCompensate, migrateDraft, nextCheckpoint, pruneInvalidDraft,
   removeFreeCompensation, scenarioActionIds, setCompensationChoice, setTrainTrips, snapshotFor,
-  toPromiseCompensations, toggleTry,
+  toPromiseCompensations, toggleTry, unmarkCompensate,
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
-import { ChartSeries, NOT_MODELLED, Register, absoluteStacked, buildChartRows } from "@/lib/chart";
+import { ChartSeries, NOT_MODELLED, Register, absoluteStacked, buildChartRows, compensationResidual } from "@/lib/chart";
 import {
   addMonths, checkinDates, createPromise, migratePromise, promiseDeadline,
   promiseProjectedByCategory, promiseProjectedTotal, promiseTarget, promiseVerdict,
   recordCheckin,
 } from "@/lib/promise";
-import { servicesFor, sortServicesByExcess } from "@/lib/services";
+import { ServiceDef, servicesFor } from "@/lib/services";
 import { LangSwitch } from "./Landing";
 
 type Tab = Step | "sources";
@@ -145,6 +145,7 @@ interface CtxValue {
   register: Register;
   setRegister: (r: Register) => void;
   goTab: (t: Tab) => void;
+  goCompensate: (a: CoachAction) => void;
   patch: (fn: (s: AppState) => AppState) => void;
   setInput: <K extends keyof Inputs>(key: K, value: Inputs[K]) => void;
   update: (next: AppState, save?: boolean) => void;
@@ -464,8 +465,7 @@ function HabitChips({ section }: { section: CategoryId }) {
 function ActionCard({ a, rank, variant = "report", titleOverride }: {
   a: CoachAction; rank?: number; variant?: "report" | "whatif"; titleOverride?: string;
 }) {
-  const { state, T, lang, patch, goTab } = useContext(Ctx)!;
-  const today = new Date().toISOString().slice(0, 10);
+  const { state, T, lang, patch, goTab, goCompensate } = useContext(Ctx)!;
   const isComp = !!state.cantDo[a.id];
   const inScenario = state.scenarioSelected.includes(a.id) && !isComp;
   const chosen = state.promise
@@ -554,11 +554,16 @@ function ActionCard({ a, rank, variant = "report", titleOverride }: {
             </button>
             <button className="btn small ghost" aria-pressed={isComp}
               style={{ fontSize: 13, padding: "4px 10px" }}
-              onClick={() => patch((s) => chooseCompensate(s, a, today))}>
-              {isComp ? `${T("compensateIt")} ✓` : T("cantCompensate")}
+              onClick={() => goCompensate(a)}>
+              {isComp ? `${T("compensateIt")} ✓ →` : T("cantCompensate")}
             </button>
           </div>
-          {isComp && <p className="info" style={{ marginBottom: 0 }}>🤝 {T("compensateMarked")}</p>}
+          {isComp && (
+            <button type="button" className="info info-link" style={{ marginBottom: 0 }}
+              onClick={() => goCompensate(a)}>
+              🤝 {T("compensateMarked")} →
+            </button>
+          )}
         </>
       )}
       </>
@@ -824,6 +829,76 @@ function StickyScenarioChart({ series }: { series: UiSeries[] }) {
   );
 }
 
+
+/** Other levers header chart: Now / With scenario / Reference plus the
+ *  residual-after-compensation bar. The hatched part is the compensated
+ *  portion of the scenario (contributions account); the footprint and the
+ *  scenario bar themselves never shrink because of a payment. CO2e only:
+ *  plastic and trees live in separate registers and never enter this bar. */
+function LeversChart({ series, compensatedKg }: { series: UiSeries[]; compensatedKg: number }) {
+  const { T, lang } = useContext(Ctx)!;
+  const [open, setOpen] = useState(true);
+  const comp = absoluteStacked(series, "co2e");
+  const scenario = comp.find((c) => c.seriesId === "scenario");
+  const residual = compensationResidual(scenario?.total ?? 0, compensatedKg);
+  const max = Math.max(1, ...comp.map((c) => c.total));
+  const fmtVal = (v: number) => `${fmt(lang, v)} kg`;
+  const fill = (key: string, kg: number) => T(key).replace("{kg}", fmt(lang, kg));
+  return (
+    <div className="sticky-chart" data-testid="levers-chart">
+      <div className="sticky-chart-head">
+        <b className="small">{T("totalByCategory")} (kg CO₂e{T("perYear")})</b>
+        <button aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? "▾" : "▸"}</button>
+      </div>
+      {open && comp.map((c) => {
+        const meta = series.find((x) => x.id === c.seriesId)!;
+        return (
+          <div className="comp-row abs" key={c.seriesId}>
+            <span className="who">{meta.label}</span>
+            <div className="comp-track">
+              <div className="comp-bar" style={{ width: `${c.barWidthPct}%` }}>
+                {c.segments.map((sh) => (
+                  <div key={sh.category} className="comp-seg"
+                    title={`${T(CAT_TITLE[sh.category])} ${fmtVal(sh.value)}${T("perYear")}`}
+                    style={{ width: `${sh.widthPct}%`, background: CAT_COLOR[sh.category] }} />
+                ))}
+              </div>
+            </div>
+            <span className="chart-val">{fmtVal(c.total)}</span>
+          </div>
+        );
+      })}
+      {open && (
+        <>
+          <div className="comp-row abs" data-testid="residual-bar">
+            <span className="who" title={T("seriesResidual")}>{T("seriesResidualShort")}</span>
+            <div className="comp-track">
+              <div className="comp-bar" style={{ width: `${(residual.scenarioKg / max) * 100}%` }}>
+                {residual.scenarioKg > 0 && (
+                  <>
+                    <div className="comp-seg residual"
+                      title={`${T("seriesResidual")}: ${fmtVal(residual.residualKg)}${T("perYear")}`}
+                      style={{ width: `${(residual.residualKg / residual.scenarioKg) * 100}%` }} />
+                    <div className="comp-seg hatched"
+                      title={fill("compensatedLabel", residual.appliedKg)}
+                      style={{ width: `${(residual.appliedKg / residual.scenarioKg) * 100}%` }} />
+                  </>
+                )}
+              </div>
+            </div>
+            <span className="chart-val">{fmtVal(residual.residualKg)}</span>
+          </div>
+          <p className="small residual-caption">
+            <b>{T("seriesResidual")}:</b> {fill("compensatedLabel", residual.compensatedKg)}
+            {residual.excessKg > 0 && <> · {fill("residualExcess", residual.excessKg)}</>}
+            <br /><span className="muted">{T("residualChartNote")}</span>
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function ImpactApp() {
   const [state, setState] = useState<AppState>(() => defaultState());
   const [tab, setTab] = useState<Tab>("scan");
@@ -843,6 +918,7 @@ export default function ImpactApp() {
   const [compSource, setCompSource] = useState<string>("residual");
   const [compPlasticKg, setCompPlasticKg] = useState(50);
   const [compTrees, setCompTrees] = useState(50);
+  const [compFocus, setCompFocus] = useState<{ actionId: string; kgCo2e: number; kgWaste: number } | null>(null);
   const suppressSave = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -981,7 +1057,25 @@ export default function ImpactApp() {
     ? allActions.filter((a) => state.promise!.actions.some((x) => x.id === a.id))
     : allActions.filter((a) => draftIds.includes(a.id));
   const nextCp = nextCheckpoint(state, today);
-  const goTab = (tb: Tab) => { setTab(tb); window.scrollTo(0, 0); };
+  const goTab = (tb: Tab) => { setCompFocus(null); setTab(tb); window.scrollTo(0, 0); };
+  /** "Compensate it" goes straight to the lever: mark (never unmark here),
+   *  prefill the exact residual, land on Other levers → Compensate. */
+  const goCompensate = (a: CoachAction) => {
+    const next = markCompensate(state, a, today);
+    const focus = compensationFocus(next, a.id);
+    if (focus.kgCo2e > 0) { setCompKg(Math.round(focus.kgCo2e)); setCompSource("custom"); }
+    setCompFocus(focus);
+    update(next);
+    setTab("levers");
+  };
+  useEffect(() => {
+    if (tab !== "levers" || !compFocus) return;
+    const id = window.setTimeout(() => {
+      document.getElementById("levers-compensa")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [tab, compFocus]);
   useEffect(() => {
     document.querySelector(".stepbar button.on")
       ?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
@@ -991,9 +1085,85 @@ export default function ImpactApp() {
   const promiseQuarters = promise ? checkinDates(promise) : [];
   const actionTitle = (id: string) => T(id.startsWith("swap-") ? `swap_${id.slice(5)}` : `act_${id}`);
 
+
+  /* ----- Other levers: complete visible list, grouped by role/category ----- */
+  const allServices = servicesFor(state.country);
+  const leverCategories: CategoryId[] = ["home", "food", "mobility", "travel", "waste", "purchases", "devices"];
+  // Visible cards: reduce + advice services + every compensation provider
+  // (Ecologi counts three times: avoidance / removals / trees registers).
+  const leverCardCount =
+    allServices.filter((sv) => sv.role !== "compensate").length + COMP_PROVIDERS.length;
+  const serviceCard = (sv: ServiceDef) => {
+    const linked = sv.role === "reduce" && chosenActs.some((a) => a.category === sv.category);
+    const excess = (excessRatio[sv.category] ?? 0) > 1.15;
+    return (
+      <div className={`svc-card${linked ? " linked" : ""}`} key={sv.id} data-lever={sv.id}>
+        <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
+        <p>{T(`svc_${sv.id}_desc`)}</p>
+        <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
+        <div className="svc-meta">
+          <span className={`chip role-${sv.role}`}>{T("kind" + sv.role[0].toUpperCase() + sv.role.slice(1))}</span>
+          <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
+          {linked && <span className="chip role-reduce">✓ {T("linkedChosen")}</span>}
+          {excess && <span className="chip role-compensate">{T("excessCategory")}</span>}
+          {sv.costKey && <span className="small"><b>{T(sv.costKey)}</b></span>}
+        </div>
+      </div>
+    );
+  };
+  const providerCard = (pr: (typeof COMP_PROVIDERS)[number]) => {
+    const quantity = pr.register === "co2e" ? compAmount
+      : pr.register === "plastic" ? compPlasticKg : compTrees;
+    const unitPrice = pr.register === "co2e"
+      ? (pr.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, pr.eurPerKg * 1000, 2)} €/t`)
+      : pr.register === "plastic"
+        ? (pr.usdPerLb != null ? `${fmt(lang, pr.usdPerLb, 2)} $/lb` : T("priceOnSite"))
+        : (pr.eurPerKg == null
+          ? (pr.id === "treedom" ? T("priceSpeciesProject") : T("priceOnSite"))
+          : `${fmt(lang, pr.eurPerKg, 2)} €`);
+    const est = pr.eurPerKg != null
+      ? `${fmtEur(lang, quantity * pr.eurPerKg)} (${T("estimate")})`
+      : pr.usdPerLb != null
+        ? `${fmt(lang, quantity * 2.20462 * pr.usdPerLb, 2)} $ (${T("estimate")})`
+        : T("priceOnSite");
+    return (
+      <div className="svc-card" key={pr.id} data-lever={pr.id}>
+        <h3><a href={pr.url} target="_blank" rel="noreferrer">{pr.name} ↗</a></h3>
+        <p>{T("compDesc_" + pr.id)}</p>
+        <div className="svc-meta">
+          <span className="chip role-compensate">{T("kindCompensate")}</span>
+          <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>
+            {pr.register === "co2e" ? T("compRegisterCo2")
+              : pr.register === "plastic" ? T("compRegisterPlastic") : T("compRegisterTrees")}
+          </span>
+        </div>
+        <p className="small">
+          {T("unitPriceLabel")}: <b>{unitPrice}</b> · {T("compVerifiedOn")} {pr.verified}
+          {pr.minNote && <> · {T("compMinimum")}: {T(pr.minNote)}</>}
+          <br />{T("compNote_" + pr.id)}
+        </p>
+        {pr.id === "oceancleanup" ? (
+          <p className="small muted">{T("donationOnly")}</p>
+        ) : (
+          <>
+            <p>{T("estCostLabel")}: <b>{est}</b></p>
+            <button className="btn small" disabled={quantity <= 0}
+              onClick={() => patch((st) => addFreeCompensation(st, {
+                register: pr.register === "waste" ? "plastic" : pr.register,
+                providerId: pr.id, quantity,
+                source: pr.register === "co2e" ? compSource : pr.register,
+              }, today))}>
+              {T("compAddToPromise")}
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
+
   const appCtx: CtxValue = {
     state, lang, T, calc, benchmark, refLabel, openQuality, setOpenQuality,
-    openSections, setOpenSections, register, setRegister, goTab,
+    openSections, setOpenSections, register, setRegister, goTab, goCompensate,
     patch, setInput, update,
   };
   return (
@@ -1724,249 +1894,212 @@ export default function ImpactApp() {
 
       {tab === "levers" && (
         <>
+          <LeversChart
+            series={[
+              { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
+              { id: "scenario", label: T("seriesScenario"), color: "#84cc16", byCategory: scenarioByCat, total: scenarioTotal },
+              { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
+            ]}
+            compensatedKg={compTotals.co2eKg}
+          />
           {commitNote != null && (
             <p className="commit-banner">{T("commitDone").replace("{n}", String(commitNote))}</p>
           )}
           <h2 className="serif">{T("leversTitle")}</h2>
-          <p className="muted">{T("leversSub")}</p>
+          <p className="levers-count">{T("leversCount").replace("{n}", String(leverCardCount))}</p>
+          <p className="muted">{T("leversSub")} {T("leversCountSub")}</p>
 
-          <h3>🌱 {T("leversEnabling")}</h3>
-          {chosenActs.length ? (
-            <div className="grid2">
-              {chosenActs.map((a) => (
-                <div className="svc-card" key={a.id}>
-                  <h3><a href={a.enabler.url} target="_blank" rel="noreferrer">{a.enabler.name} ↗</a></h3>
-                  <p className="small muted"><b>{T("servicesForLabel")}:</b> {actionTitle(a.id)}</p>
-                  <div className="svc-meta">
-                    <span className="chip role-reduce">{T("kindReduce")}</span>
-                    <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[a.category])}</span>
-                  </div>
+          <section className="lever-group" aria-label={T("leversEnabling")}>
+            <h3>🌱 {T("leversEnabling")}</h3>
+            {leverCategories.map((cat) => {
+              const list = allServices.filter((sv) => sv.role === "reduce" && sv.category === cat);
+              if (!list.length) return null;
+              return (
+                <div key={cat}>
+                  <h4 className="lever-cat">{T(CAT_TITLE[cat])}</h4>
+                  <div className="grid2">{list.map(serviceCard)}</div>
                 </div>
-              ))}
-              {servicesFor(state.country)
-                .filter((sv) => sv.role === "reduce" && chosenActs.some((a) => a.category === sv.category))
-                .filter((sv, idx, arr) => arr.findIndex((x) => x.id === sv.id) === idx)
-                .map((sv) => (
-                  <div className="svc-card" key={sv.id}>
-                    <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
-                    <p>{T(`svc_${sv.id}_desc`)}</p>
-                    <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
-                    <div className="svc-meta">
-                      <span className={`chip role-${sv.role}`}>{T("kind" + sv.role[0].toUpperCase() + sv.role.slice(1))}</span>
-                      <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
-                      {sv.costKey && <span className="small"><b>{T(sv.costKey)}</b></span>}
-                    </div>
-                  </div>
-                ))}
-            </div>
-          ) : <p className="muted">{T("leversEnablingEmpty")}</p>}
+              );
+            })}
+          </section>
 
-          <h3>🤝 {T("leversComp")}</h3>
-          <p className="small muted">{T("compNote")} {T("separateAccount")}</p>
-          {compLines.length ? compLines.map((line) => (
-            <div className="card" key={line.key}>
-              <h4 style={{ marginTop: 0 }}>{actionTitle(line.actionId)}</h4>
-              <p>
-                {T("residualLabel")}: <b>{fmt(lang, line.kg)} kg {line.register === "co2e" ? "CO₂e" : ""}</b>
-                {T("unitPerYear")} · {T("unitPriceLabel")}:{" "}
-                <b>{line.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, line.eurPerKg * 1000, 2)} €/t`}</b> ·{" "}
-                {T("estCostLabel")}:{" "}
-                <b>{line.costEur != null ? `${fmtEur(lang, line.costEur)} (${T("estimate")})` : line.costUsd != null ? `${fmt(lang, line.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}</b>
-              </p>
-              <div className="field">
-                <label>{T("providerLabel")}</label>
-                <div className="stepper">
-                  <select value={line.providerId}
-                    onChange={(e) => patch((s) => setCompensationChoice(s, line.key, e.target.value, line.included, today))}>
-                    {COMP_PROVIDERS.filter((p) => p.register === (line.register === "waste" ? "plastic" : line.register)).map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <p className="small">
-                <a href={line.url} target="_blank" rel="noreferrer">{line.providerName} ↗</a> · {T("compNote_" + line.providerId)}
-              </p>
-              <div className="row" style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                <button className={`btn small ${line.included ? "" : "ghost"}`} aria-pressed={line.included}
-                  onClick={() => patch((s) => setCompensationChoice(s, line.key, line.providerId, !line.included, today))}>
-                  {line.included ? "✓ " : ""}{T("includeInPromise")}
-                </button>
-              </div>
-            </div>
-          )) : null}
-          <div className="card">
-            <h4 style={{ marginTop: 0 }}>{T("compFreeTitle")}</h4>
-            <p className="small muted">{T("compFreeSub")}</p>
-            <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {compPresets.map((pr) => (
-                <button key={pr.id} className={`btn small ${compSource === pr.id ? "" : "ghost"}`}
-                  aria-pressed={compSource === pr.id}
-                  onClick={() => { setCompSource(pr.id); setCompKg(pr.kg); }}>
-                  {pr.id === "residual" ? T("compPresetResidual")
-                    : pr.id === "travel" ? T("compPresetTravel")
-                    : T("compSource_" + pr.id)} · {fmt(lang, pr.kg)} kg
-                </button>
-              ))}
-              <button className={`btn small ${compSource === "custom" ? "" : "ghost"}`}
-                aria-pressed={compSource === "custom"}
-                onClick={() => setCompSource("custom")}>{T("compPresetCustom")}</button>
-            </div>
-            <div className="field">
-              <label>{T("compAmountLabel")}</label>
-              <div className="stepper">
-                <button aria-label="-" onClick={() => { setCompSource("custom"); setCompKg(Math.max(0, compAmount - 100)); }}>−</button>
-                <input type="number" min={0} value={Math.round(compAmount)}
-                  onChange={(e) => { setCompSource("custom"); setCompKg(Math.max(0, Number(e.target.value) || 0)); }} />
-                <button aria-label="+" onClick={() => { setCompSource("custom"); setCompKg(compAmount + 100); }}>+</button>
-              </div>
-              <input type="range" min={0} max={Math.max(1000, Math.ceil(calc.total.co2e))}
-                value={Math.min(compAmount, Math.max(1000, Math.ceil(calc.total.co2e)))}
-                onChange={(e) => { setCompSource("custom"); setCompKg(Number(e.target.value)); }}
-                style={{ width: "100%" }} />
-            </div>
-            <div className="grid2">
-              {COMP_PROVIDERS.filter((pr) => pr.register === "co2e").map((pr) => (
-                <div className="svc-card" key={pr.id}>
-                  <h3><a href={pr.url} target="_blank" rel="noreferrer">{pr.name} ↗</a></h3>
-                  <p>{T("compDesc_" + pr.id)}</p>
-                  <p className="small">
-                    {T("unitPriceLabel")}: <b>{pr.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, pr.eurPerKg * 1000, 2)} €/t`}</b>
-                    {" "}· {T("compVerifiedOn")} {pr.verified}
-                    {pr.minNote && <> · {T("compMinimum")}: {T(pr.minNote)}</>}
-                  </p>
-                  <p>{T("estCostLabel")}: <b>{pr.eurPerKg == null ? T("priceOnSite")
-                    : `${fmtEur(lang, compAmount * pr.eurPerKg)} (${T("estimate")})`}</b></p>
-                  <button className="btn small" disabled={compAmount <= 0}
-                    onClick={() => patch((s) => addFreeCompensation(s,
-                      { register: "co2e", providerId: pr.id, quantity: compAmount, source: compSource }, today))}>
-                    {T("compAddToPromise")}
+          <section className="lever-group" id="levers-compensa" aria-label={T("leversComp")}>
+            <h3>🤝 {T("leversComp")}</h3>
+            <p className="small muted">{T("compNote")} {T("separateAccount")}</p>
+            {compFocus && state.cantDo[compFocus.actionId] && (
+              <div className="comp-focus" role="status" data-testid="comp-focus">
+                <b>{T("compFocus")
+                  .replace("{action}", actionTitle(compFocus.actionId))
+                  .replace("{kg}", fmt(lang, compFocus.kgCo2e))}</b>
+                {compFocus.kgWaste > 1 && (
+                  <> · {T("compFocusWaste").replace("{kg}", fmt(lang, compFocus.kgWaste))}</>
+                )}
+                <p className="small" style={{ margin: "6px 0 0" }}>{T("compFocusNote")}</p>
+                <div className="row">
+                  <button className="btn small ghost" onClick={() => goTab("whatif")}>
+                    ← {T("backWhatif")}
+                  </button>
+                  <button className="btn small ghost" onClick={() => {
+                    patch((st) => unmarkCompensate(st, compFocus.actionId, today));
+                    setCompFocus(null);
+                  }}>
+                    {T("unmarkComp")}
                   </button>
                 </div>
-              ))}
-              <div className="svc-card">
-                <h3><a href="https://www.cleanhub.com/start-today" target="_blank" rel="noreferrer">CleanHub ↗</a></h3>
-                <p>{T("compDesc_cleanhub")}</p>
+              </div>
+            )}
+            {compLines.length ? compLines.map((line) => (
+              <div className="card" key={line.key}>
+                <h4 style={{ marginTop: 0 }}>{actionTitle(line.actionId)}</h4>
+                <p>
+                  {T("residualLabel")}: <b>{fmt(lang, line.kg)} kg {line.register === "co2e" ? "CO₂e" : ""}</b>
+                  {T("unitPerYear")} · {T("unitPriceLabel")}:{" "}
+                  <b>{line.eurPerKg == null ? T("priceOnSite") : `${fmt(lang, line.eurPerKg * 1000, 2)} €/t`}</b> ·{" "}
+                  {T("estCostLabel")}:{" "}
+                  <b>{line.costEur != null ? `${fmtEur(lang, line.costEur)} (${T("estimate")})` : line.costUsd != null ? `${fmt(lang, line.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}</b>
+                </p>
                 <div className="field">
-                  <label>{T("compPlasticLabel")}</label>
+                  <label>{T("providerLabel")}</label>
                   <div className="stepper">
-                    <button aria-label="-" onClick={() => setCompPlasticKg(Math.max(0, compPlasticKg - 10))}>−</button>
-                    <input type="number" min={0} value={compPlasticKg}
-                      onChange={(e) => setCompPlasticKg(Math.max(0, Number(e.target.value) || 0))} />
-                    <button aria-label="+" onClick={() => setCompPlasticKg(compPlasticKg + 10)}>+</button>
+                    <select value={line.providerId} aria-label={T("providerLabel")}
+                      onChange={(e) => patch((st) => setCompensationChoice(st, line.key, e.target.value, line.included, today))}>
+                      {COMP_PROVIDERS
+                        .filter((pr) => pr.register === (line.register === "waste" ? "plastic" : line.register))
+                        .filter((pr) => pr.id !== "oceancleanup")
+                        .map((pr) => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+                    </select>
                   </div>
                 </div>
-                <p className="small">{T("unitPriceLabel")}: <b>0.50 $/lb</b> · {T("compVerifiedOn")} 2026-12-29</p>
-                <p>{T("estCostLabel")}: <b>{fmt(lang, compPlasticKg * 2.20462 * 0.5, 2)} $ ({T("estimate")})</b></p>
-                <button className="btn small" disabled={compPlasticKg <= 0}
-                  onClick={() => patch((s) => addFreeCompensation(s,
-                    { register: "plastic", providerId: "cleanhub", quantity: compPlasticKg, source: "plastic" }, today))}>
-                  {T("compAddToPromise")}
-                </button>
-              </div>
-              <div className="svc-card">
-                <h3><a href="https://docs.ecologi.com/" target="_blank" rel="noreferrer">Ecologi — {T("compSource_trees")} ↗</a></h3>
-                <p>{T("compDesc_ecologiTrees")}</p>
-                <div className="field">
-                  <label>{T("compTreesLabel")}</label>
-                  <div className="stepper">
-                    <button aria-label="-" onClick={() => setCompTrees(Math.max(0, compTrees - 10))}>−</button>
-                    <input type="number" min={0} value={compTrees}
-                      onChange={(e) => setCompTrees(Math.max(0, Number(e.target.value) || 0))} />
-                    <button aria-label="+" onClick={() => setCompTrees(compTrees + 10)}>+</button>
-                  </div>
+                <p className="small">
+                  <a href={line.url} target="_blank" rel="noreferrer">{line.providerName} ↗</a> · {T("compNote_" + line.providerId)}
+                </p>
+                <div className="row" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  <button className={`btn small ${line.included ? "" : "ghost"}`} aria-pressed={line.included}
+                    onClick={() => patch((st) => setCompensationChoice(st, line.key, line.providerId, !line.included, today))}>
+                    {line.included ? "✓ " : ""}{T("includeInPromise")}
+                  </button>
+                  <button className="btn small ghost" onClick={() => {
+                    patch((st) => unmarkCompensate(st, line.actionId, today));
+                    if (compFocus?.actionId === line.actionId) setCompFocus(null);
+                  }}>
+                    {T("unmarkComp")}
+                  </button>
+                  <button className="btn small ghost" onClick={() => goTab("whatif")}>
+                    ← {T("backWhatif")}
+                  </button>
                 </div>
-                <p className="small">{T("unitPriceLabel")}: <b>0.80 €</b> · {T("compVerifiedOn")} 2026-12-29 · {T("compMinimum")}: {T("compMin_ecologi")}</p>
-                <p>{T("estCostLabel")}: <b>{fmtEur(lang, compTrees * 0.8)} ({T("estimate")})</b></p>
-                <button className="btn small" disabled={compTrees <= 0}
-                  onClick={() => patch((s) => addFreeCompensation(s,
-                    { register: "trees", providerId: "ecologiTrees", quantity: compTrees, source: "trees" }, today))}>
-                  {T("compAddToPromise")}
-                </button>
               </div>
-            </div>
-            {freeCompLines.length > 0 && (
-              <>
-                <h4>{T("compAddedTitle")}</h4>
-                <ul>
-                  {freeCompLines.map((l) => (
-                    <li key={l.key} style={{ marginBottom: 6 }}>
-                      <b>{T("compSource_" + (l.source ?? "custom"))}</b> — {l.providerName} ·{" "}
-                      {fmt(lang, l.kg)} {l.register === "trees" ? T("compSource_trees") : l.register === "plastic" ? "kg" : "kg CO₂e"} ·{" "}
-                      {l.costEur != null ? `${fmtEur(lang, l.costEur)} (${T("estimate")})`
-                        : l.costUsd != null ? `${fmt(lang, l.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}{" "}
-                      <button className="btn small ghost"
-                        onClick={() => patch((s) => removeFreeCompensation(s, l.freeId!, today))}>
-                        {T("compRemove")}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {includedComp.length > 0 && (
-              <p><b>{T("compTotalLabel")}:</b>{" "}
-                {compTotals.eur > 0 && <>{fmtEur(lang, compTotals.eur)} ({T("estimate")})</>}
-                {compTotals.usd > 0 && <> · {fmt(lang, compTotals.usd, 2)} $</>}
-                {" "}· {fmt(lang, compTotals.co2eKg)} kg CO₂e
-                {compTotals.plasticKg > 0 && <> · {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic")}</>}
-                {compTotals.trees > 0 && <> · {fmt(lang, compTotals.trees)} {T("compSource_trees")}</>}
-                <br /><span className="small muted">{T("separateAccount")}</span>
-              </p>
-            )}
-          </div>
+            )) : <p className="muted">{T("leversCompEmpty")}</p>}
 
-
-          <h3>💡 {T("leversAdvice")}</h3>
-          {(() => {
-            const advice = servicesFor(state.country).filter(
-              (sv) => sv.role === "advice" && (excessRatio[sv.category] ?? 0) > 1.15);
-            return advice.length ? (
+            <div className="card">
+              <h4 style={{ marginTop: 0 }}>{T("compFreeTitle")}</h4>
+              <p className="small muted">{T("compFreeSub")}</p>
+              <h4 className="lever-cat">{T("compRegisterCo2")}</h4>
+              <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {compPresets.map((pr) => (
+                  <button key={pr.id} className={`btn small ${compSource === pr.id ? "" : "ghost"}`}
+                    aria-pressed={compSource === pr.id}
+                    onClick={() => { setCompSource(pr.id); setCompKg(pr.kg); }}>
+                    {pr.id === "residual" ? T("compPresetResidual")
+                      : pr.id === "travel" ? T("compPresetTravel")
+                      : T("compSource_" + pr.id)} · {fmt(lang, pr.kg)} kg
+                  </button>
+                ))}
+                <button className={`btn small ${compSource === "custom" ? "" : "ghost"}`}
+                  aria-pressed={compSource === "custom"}
+                  onClick={() => setCompSource("custom")}>{T("compPresetCustom")}</button>
+              </div>
+              <div className="field">
+                <label>{T("compAmountLabel")}</label>
+                <div className="stepper">
+                  <button aria-label="-" onClick={() => { setCompSource("custom"); setCompKg(Math.max(0, compAmount - 100)); }}>−</button>
+                  <input type="number" min={0} value={Math.round(compAmount)} aria-label={T("compAmountLabel")}
+                    onChange={(e) => { setCompSource("custom"); setCompKg(Math.max(0, Number(e.target.value) || 0)); }} />
+                  <button aria-label="+" onClick={() => { setCompSource("custom"); setCompKg(compAmount + 100); }}>+</button>
+                </div>
+                <input type="range" min={0} max={Math.max(1000, Math.ceil(calc.total.co2e))}
+                  value={Math.min(compAmount, Math.max(1000, Math.ceil(calc.total.co2e)))}
+                  aria-label={T("compAmountLabel")}
+                  onChange={(e) => { setCompSource("custom"); setCompKg(Number(e.target.value)); }}
+                  style={{ width: "100%" }} />
+              </div>
               <div className="grid2">
-                {advice.map((sv) => (
-                  <div className="svc-card" key={sv.id}>
-                    <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
-                    <p>{T(`svc_${sv.id}_desc`)}</p>
-                    <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
-                    <div className="svc-meta">
-                      <span className="chip role-advice">{T("kindAdvice")}</span>
-                      <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
-                    </div>
-                  </div>
-                ))}
+                {COMP_PROVIDERS.filter((pr) => pr.register === "co2e").map(providerCard)}
               </div>
-            ) : <p className="muted">{T("leversAdviceEmpty")}</p>;
-          })()}
 
-          <details className="section-card">
-            <summary><div className="sec-head"><h3>{T("allServices")}</h3></div></summary>
-            <div className="sec-body">
-              <p className="small muted">{T("servicesExcessFirst")} {refLabel}</p>
-              <div className="grid2">
-                {sortServicesByExcess(servicesFor(state.country), excessRatio).map((sv) => (
-                  <div className="svc-card" key={sv.id}>
-                    <h3><a href={sv.url} target="_blank" rel="noreferrer">{sv.name} ↗</a></h3>
-                    <p>{T(`svc_${sv.id}_desc`)}</p>
-                    <p className="small muted"><b>{T("servicesForLabel")}:</b> {T(`svc_${sv.id}_for`)}</p>
-                    <div className="svc-meta">
-                      <span className={`chip role-${sv.role}`}>{T("kind" + sv.role[0].toUpperCase() + sv.role.slice(1))}</span>
-                      <span className="chip" style={{ background: "var(--paper2)", color: "var(--ink)" }}>{T(CAT_TITLE[sv.category])}</span>
-                      {sv.costKey && <span className="small"><b>{T(sv.costKey)}</b></span>}
-                    </div>
-                  </div>
-                ))}
+              <h4 className="lever-cat">{T("compRegisterPlastic")}</h4>
+              <div className="field">
+                <label>{T("compPlasticLabel")}</label>
+                <div className="stepper">
+                  <button aria-label="-" onClick={() => setCompPlasticKg(Math.max(0, compPlasticKg - 10))}>−</button>
+                  <input type="number" min={0} value={compPlasticKg} aria-label={T("compPlasticLabel")}
+                    onChange={(e) => setCompPlasticKg(Math.max(0, Number(e.target.value) || 0))} />
+                  <button aria-label="+" onClick={() => setCompPlasticKg(compPlasticKg + 10)}>+</button>
+                </div>
               </div>
-              <h4>{T("compPricesTitle")}</h4>
-              <table className="src"><tbody>
-                {COMP_PROVIDERS.map((p) => (
-                  <tr key={p.id}>
-                    <td><a href={p.url} target="_blank" rel="noreferrer">{p.name} ↗</a></td>
-                    <td>{p.register === "co2e" ? "CO₂e" : p.register === "trees" ? T("compSource_trees") : T("compSource_plastic")}</td><td>{T("compNote_" + p.id)}</td>
-                  </tr>
-                ))}
-              </tbody></table>
+              <div className="grid2">
+                {COMP_PROVIDERS.filter((pr) => pr.register === "plastic").map(providerCard)}
+              </div>
+
+              <h4 className="lever-cat">{T("compRegisterTrees")}</h4>
+              <div className="field">
+                <label>{T("compTreesLabel")}</label>
+                <div className="stepper">
+                  <button aria-label="-" onClick={() => setCompTrees(Math.max(0, compTrees - 10))}>−</button>
+                  <input type="number" min={0} value={compTrees} aria-label={T("compTreesLabel")}
+                    onChange={(e) => setCompTrees(Math.max(0, Number(e.target.value) || 0))} />
+                  <button aria-label="+" onClick={() => setCompTrees(compTrees + 10)}>+</button>
+                </div>
+              </div>
+              <div className="grid2">
+                {COMP_PROVIDERS.filter((pr) => pr.register === "trees").map(providerCard)}
+              </div>
+
+              {freeCompLines.length > 0 && (
+                <>
+                  <h4>{T("compAddedTitle")}</h4>
+                  <ul>
+                    {freeCompLines.map((l) => (
+                      <li key={l.key} style={{ marginBottom: 6 }}>
+                        <b>{T("compSource_" + (l.source ?? "custom"))}</b> — {l.providerName} ·{" "}
+                        {fmt(lang, l.kg)} {l.register === "trees" ? T("compSource_trees") : l.register === "plastic" ? "kg" : "kg CO₂e"} ·{" "}
+                        {l.costEur != null ? `${fmtEur(lang, l.costEur)} (${T("estimate")})`
+                          : l.costUsd != null ? `${fmt(lang, l.costUsd, 2)} $ (${T("estimate")})` : T("priceOnSite")}{" "}
+                        <button className="btn small ghost"
+                          onClick={() => patch((st) => removeFreeCompensation(st, l.freeId!, today))}>
+                          {T("compRemove")}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {includedComp.length > 0 && (
+                <p><b>{T("compTotalLabel")}:</b>{" "}
+                  {compTotals.eur > 0 && <>{fmtEur(lang, compTotals.eur)} ({T("estimate")})</>}
+                  {compTotals.usd > 0 && <> · {fmt(lang, compTotals.usd, 2)} $</>}
+                  {" "}· {fmt(lang, compTotals.co2eKg)} kg CO₂e
+                  {compTotals.plasticKg > 0 && <> · {fmt(lang, compTotals.plasticKg)} kg {T("compSource_plastic")}</>}
+                  {compTotals.trees > 0 && <> · {fmt(lang, compTotals.trees)} {T("compSource_trees")}</>}
+                  <br /><span className="small muted">{T("separateAccount")}</span>
+                </p>
+              )}
             </div>
-          </details>
+          </section>
+
+          <section className="lever-group" aria-label={T("leversAdvice")}>
+            <h3>💡 {T("leversAdvice")}</h3>
+            {leverCategories.map((cat) => {
+              const list = allServices.filter((sv) => sv.role === "advice" && sv.category === cat);
+              if (!list.length) return null;
+              return (
+                <div key={cat}>
+                  <h4 className="lever-cat">{T(CAT_TITLE[cat])}</h4>
+                  <div className="grid2">{list.map(serviceCard)}</div>
+                </div>
+              );
+            })}
+          </section>
 
           <div className="nextbar">
             <span><b>{summary.doIt}</b> {T("draftSummaryDo")} · <b>{includedComp.length}</b> {T("draftSummaryComp")}</span>

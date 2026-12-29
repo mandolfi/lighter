@@ -599,6 +599,17 @@ export const COMP_PROVIDERS: CompProvider[] = [
   { id: "myclimate", name: "myclimate", register: "co2e", eurPerKg: null, verified: "2026-12-29", url: "https://www.myclimate.org/", note: "Price on site" },
   { id: "cleanhub", name: "CleanHub", register: "plastic", eurPerKg: null, usdPerLb: 0.5, verified: "2026-12-29", url: "https://www.cleanhub.com/start-today", note: "$0.50/lb plastic — plastic register only" },
   { id: "ecologiTrees", name: "Ecologi — tree planting", register: "trees", eurPerKg: 0.8, minNote: "compMin_ecologi", verified: "2026-12-29", url: "https://docs.ecologi.com/", note: "€0.80/tree" },
+  // Restored 2026-12-29 (spec §6): price varies by species/project or is a
+  // donation/brand programme — eurPerKg null = price on site, never invented.
+  // Treedom primary page checked 2026-12-29: single trees listed per species
+  // (e.g. mango/caoba/cannella at different prices), so no single unit price.
+  { id: "treedom", name: "Treedom", register: "trees", eurPerKg: null, verified: "2026-12-29", url: "https://www.treedom.net/it/plant-a-tree?scientificSpecies=88", note: "Price per species/project on site" },
+  { id: "plantplanet", name: "Plant-for-the-Planet", register: "trees", eurPerKg: null, verified: "2026-12-29", url: "https://www.plant-for-the-planet.org/faq/", note: "Donation / price on site" },
+  { id: "onetree", name: "One Tree Planted", register: "trees", eurPerKg: null, verified: "2026-12-29", url: "https://onetreeplanted.org/reforestation", note: "Price on site" },
+  { id: "eden", name: "Eden: People+Planet", register: "trees", eurPerKg: null, verified: "2026-12-29", url: "https://eden-plus.org/projects/", note: "Price on site" },
+  { id: "oceancleanup", name: "The Ocean Cleanup", register: "plastic", eurPerKg: null, verified: "2026-12-29", url: "https://theoceancleanup.com/donate/", note: "Donation, not a plastic credit — price on site" },
+  { id: "plasticbank", name: "Plastic Bank", register: "plastic", eurPerKg: null, verified: "2026-12-29", url: "https://plasticbank.com/faq", note: "Price on site" },
+  { id: "repurpose", name: "rePurpose Global", register: "plastic", eurPerKg: null, verified: "2026-12-29", url: "https://repurpose.global/", note: "Price on site" },
 ];
 
 export function compensationCostKg(provider: CompProvider, kg: number): number | null {

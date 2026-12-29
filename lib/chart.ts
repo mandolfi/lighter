@@ -148,3 +148,29 @@ export function compositionShares(
     };
   });
 }
+
+export interface CompensationResidual {
+  scenarioKg: number;
+  compensatedKg: number;
+  /** compensated portion that fits inside the scenario bar */
+  appliedKg: number;
+  /** uncompensated residue, clamped at 0 — footprint itself is unchanged */
+  residualKg: number;
+  /** compensation beyond the scenario total, declared separately */
+  excessKg: number;
+}
+
+/** Residual after ADDED CO2e compensations. Pure arithmetic for the
+ *  contributions account: it never reduces the footprint/scenario itself. */
+export function compensationResidual(scenarioKg: number, compensatedKg: number): CompensationResidual {
+  const scenario = Math.max(0, scenarioKg);
+  const compensated = Math.max(0, compensatedKg);
+  const applied = Math.min(scenario, compensated);
+  return {
+    scenarioKg: scenario,
+    compensatedKg: compensated,
+    appliedKg: applied,
+    residualKg: Math.max(0, scenario - compensated),
+    excessKg: Math.max(0, compensated - scenario),
+  };
+}
