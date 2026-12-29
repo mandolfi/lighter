@@ -22,7 +22,7 @@ import {
 } from "@/lib/flow";
 import { InstallButton } from "./InstallButton";
 import { LogoMark } from "./Logo";
-import { ChartSeries, Register, buildChartRows, compositionShares } from "@/lib/chart";
+import { ChartSeries, Register, absoluteStacked, buildChartRows } from "@/lib/chart";
 import {
   addMonths, checkinDates, createPromise, migratePromise, promiseDeadline,
   promiseProjectedByCategory, promiseProjectedTotal, promiseTarget, promiseVerdict,
@@ -503,7 +503,8 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
   const { T, lang, register, setRegister } = useContext(Ctx)!;
   const rows = buildChartRows(series, register, "ref", focusId);
   const [compCat, setCompCat] = useState<CategoryId | null>(null);
-  const comp = compositionShares(series, register);
+  const comp = absoluteStacked(series, register);
+  const regUnit = (register === "eur" ? "€" : register === "co2e" ? "kg CO₂e" : "kg") + T("perYear");
   const fmtVal = (v: number) => (register === "eur" ? fmtEur(lang, v) : `${fmt(lang, v)} kg`);
   const deltaTxt = (d: number | null) => (d == null ? "" : `${d > 0 ? "+" : ""}${Math.round(d)}%`);
   const deltaCls = (d: number | null) => (d == null ? "muted" : d > 5 ? "delta-up" : d < -5 ? "delta-down" : "muted");
@@ -557,31 +558,43 @@ function ComparisonChart({ series, onTapCategory, focusId, vsFirstLabel }: {
         </div>
       ))}
       <div className="composition">
-        <b className="small">{T("composition")}</b>
+        <b className="small">{T("totalByCategory")} ({regUnit})</b>
         {comp.map((c) => {
           const meta = series.find((x) => x.id === c.seriesId)!;
           return (
-            <div className="comp-row" key={c.seriesId}>
+            <div className="comp-row abs" key={c.seriesId}>
               <span className="who">{meta.label}</span>
-              <div className="comp-bar">
-                {c.shares.map((sh) => (
-                  <div key={sh.category} className="comp-seg" role="button" tabIndex={0}
-                    title={`${T(CAT_TITLE[sh.category])} ${Math.round(sh.pct)}% · ${fmtVal(sh.value)}${T("perYear")}`}
-                    onClick={() => setCompCat(sh.category)}
-                    style={{ width: `${sh.pct}%`, background: CAT_COLOR[sh.category], cursor: "pointer" }} />
-                ))}
+              <div className="comp-track">
+                <div className="comp-bar" style={{ width: `${c.barWidthPct}%` }}>
+                  {c.segments.map((sh) => (
+                    <div key={sh.category} className="comp-seg" role="button" tabIndex={0}
+                      title={`${T(CAT_TITLE[sh.category])} ${fmtVal(sh.value)}${T("perYear")} (${Math.round(sh.sharePct)}%)`}
+                      onClick={() => setCompCat(sh.category)}
+                      onKeyDown={(e) => { if (e.key === "Enter") setCompCat(sh.category); }}
+                      style={{ width: `${sh.widthPct}%`, background: CAT_COLOR[sh.category], cursor: "pointer" }} />
+                  ))}
+                </div>
               </div>
+              <span className="chart-val">{fmtVal(c.total)}</span>
             </div>
           );
         })}
         {compCat && (
           <p className="small" style={{ margin: "6px 0 0" }}>
-            <b>{T(CAT_TITLE[compCat])}</b>: {series.map((x) =>
-              `${x.label} ${fmtVal(Math.max(0, x.byCategory[compCat]?.[register] ?? 0))}`).join(" · ")}{T("perYear")}
+            <b>{T(CAT_TITLE[compCat])}</b>: {comp.map((c) => {
+              const meta = series.find((x) => x.id === c.seriesId)!;
+              const seg = c.segments.find((x) => x.category === compCat);
+              return `${meta.label} ${seg ? `${fmtVal(seg.value)} (${Math.round(seg.sharePct)}%)` : T("notModelled")}`;
+            }).join(" · ")}{T("perYear")}
+          </p>
+        )}
+        {comp[0] && comp[0].excluded.length > 0 && (
+          <p className="small muted" style={{ margin: "6px 0 0" }}>
+            {comp[0].excluded.map((c) => T(CAT_TITLE[c])).join(", ")}: {T("excludedNotModelled")}.
           </p>
         )}
         <div className="comp-legend">
-          {(Object.keys(CAT_COLOR) as CategoryId[]).filter((c) => c !== "work").map((c) => (
+          {(Object.keys(CAT_COLOR) as CategoryId[]).filter((c) => c !== "work" && !(comp[0]?.excluded.includes(c))).map((c) => (
             <span key={c}><i style={{ background: CAT_COLOR[c] }} />{T(CAT_TITLE[c])}</span>
           ))}
         </div>
@@ -605,6 +618,7 @@ export default function ImpactApp() {
   const [preset, setPreset] = useState<"DE" | "IT" | "custom">("DE");
   const [register, setRegister] = useState<Register>("co2e");
   const [openCat, setOpenCat] = useState<CategoryId | null>(null);
+  const [commitNote, setCommitNote] = useState<number | null>(null);
   const suppressSave = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -718,6 +732,14 @@ export default function ImpactApp() {
   const summary = draftSummary(state);
   const compLines = compensationLines(state);
   const includedComp = includedCompensationLines(state);
+  const promiseEmpty = !promise && draftIds.length === 0 && includedComp.length === 0;
+  const scenarioCommitted = draftIds.length > 0 &&
+    JSON.stringify([...draftIds].sort()) === JSON.stringify([...scenarioIds].sort());
+  const doCommit = () => {
+    setCommitNote(scenarioIds.length);
+    patch((st) => commitScenario(st, today));
+    goTab("levers");
+  };
   const contributionsKg = (promise?.compensations ?? toPromiseCompensations(includedComp))
     .filter((c) => c.register === "co2e").reduce((a, c) => a + c.kg, 0);
   const excessRatio = Object.fromEntries(
@@ -1230,6 +1252,36 @@ export default function ImpactApp() {
             ) : (
               <p className="small muted">{T("promiseTopNote")} {T("promiseDuration")} <b>{promiseDeadline(today)}</b></p>
             )}
+            {promiseEmpty ? (
+              <>
+                <h3 style={{ margin: "10px 0 4px" }}>{T("promiseStillEmpty")}</h3>
+                <ol className="promise-steps">
+                  <li>{T("promiseStep1")}</li>
+                  <li>{T("promiseStep2")}</li>
+                  <li>{T("promiseStep3")}</li>
+                </ol>
+                <p className="small muted">{T("baselineContext")}: {T("seriesNow")} <b>{fmtEur(lang, calc.total.eur)}</b> ·{" "}
+                  <b>{fmt(lang, calc.total.co2e)} kg CO₂e</b> · <b>{fmt(lang, calc.total.waste)} kg</b>{T("perYear")}{" "}
+                  ({T("seriesRef")} {fmtEur(lang, benchmark.total.eur)} · {fmt(lang, benchmark.total.co2e)} kg CO₂e · {fmt(lang, benchmark.total.waste)} kg)</p>
+                <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button className="btn" onClick={() => goTab("whatif")}>{T("nextWhatif")}</button>
+                  <button className="btn ghost" onClick={() => {
+                    patch((st) => {
+                      for (const a of top) {
+                        delete st.cantDo[a.id];
+                        if (!st.planSelected.includes(a.id)) st.planSelected.push(a.id);
+                        if (!st.scenarioSelected.includes(a.id)) st.scenarioSelected.push(a.id);
+                      }
+                      return st;
+                    });
+                    goTab("whatif");
+                  }}>{T("top3Shortcut")}</button>
+                  <button className="btn" disabled aria-disabled="true">{T("promiseFix")} →</button>
+                </div>
+                <p className="small muted">{T("declareEmptyReason")}</p>
+              </>
+            ) : (
+            <>
             <AbsSummary
               now={promise ? promise.baselineTotal : calc.total}
               next={promise ? promiseProjectedTotal(promise)
@@ -1249,27 +1301,11 @@ export default function ImpactApp() {
                 { id: "ref", label: T("seriesRef"), color: "#9aa79b", byCategory: benchmark.byCategory, total: benchmark.total },
               ]}
             />
+            </>
+            )}
           </div>
 
-          {!promise && draftIds.length === 0 && includedComp.length === 0 ? (
-            <div className="card">
-              <p className="muted">{T("emptyDraft")}</p>
-              <div className="row" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <button className="btn" onClick={() => goTab("whatif")}>{T("nextWhatif")}</button>
-                <button className="btn ghost" onClick={() => {
-                  patch((s) => {
-                    for (const a of top) {
-                      delete s.cantDo[a.id];
-                      if (!s.planSelected.includes(a.id)) s.planSelected.push(a.id);
-                      if (!s.scenarioSelected.includes(a.id)) s.scenarioSelected.push(a.id);
-                    }
-                    return s;
-                  });
-                  goTab("whatif");
-                }}>{T("top3Shortcut")}</button>
-              </div>
-            </div>
-          ) : (
+          {promiseEmpty ? null : (
             <div className="card">
               <h3 style={{ marginTop: 0 }}>{T("promiseGoal")}{promise ? ` (${promise.deadline})` : ""}</h3>
               {promise && promiseTargetNow ? (
@@ -1368,13 +1404,6 @@ export default function ImpactApp() {
                 {fmt(lang, Math.abs(draftSums.waste))} kg{T("perYear")}</p>
             )}
             {summary.compensate > 0 && <p className="small muted">🤝 {T("compSeparateNote")}</p>}
-            <div className="row" style={{ margin: "10px 0" }}>
-              <button className="btn" disabled={scenarioIds.length === 0}
-                onClick={() => { patch((st) => commitScenario(st, today)); goTab("levers"); }}>
-                {draftIds.length > 0 && JSON.stringify([...draftIds].sort()) !== JSON.stringify([...scenarioIds].sort())
-                  ? T("updatePromiseScenario") : T("commitAll")} →
-              </button>
-            </div>
             <ComparisonChart
               series={[
                 { id: "you", label: T("seriesNow"), color: "#2f9e44", byCategory: calc.byCategory, total: calc.total },
@@ -1400,15 +1429,37 @@ export default function ImpactApp() {
           {alreadyDone(state).map((d) => (
             <p key={d} className="info">✓ {d.startsWith("habit:") ? `${T("alreadyDoneShort")}: ${T(`habit_${d.slice(6)}`)}` : T(ALREADY_DONE_KEYS[d] ?? d)}</p>
           ))}
-          <div className="nextbar">
-            <span><b>{summary.doIt}</b> {T("draftSummaryDo")} · <b>{summary.compensate}</b> {T("draftSummaryComp")}</span>
-            <button className="btn" onClick={() => goTab("levers")}>{T("nextLevers")}</button>
+          <div className="sticky-commit">
+            {scenarioIds.length === 0 ? (
+              <>
+                <span className="totals">{T("tryFirstHint")}</span>
+                <button className="btn" disabled aria-disabled="true">{T("commitAll")} →</button>
+              </>
+            ) : (
+              <>
+                <span className="totals">
+                  {scenarioIds.length} {T(scenarioIds.length === 1 ? "moveWord" : "movesWord")} · {scenarioSums.co2e <= 0 ? "−" : "+"}{fmt(lang, Math.abs(scenarioSums.co2e))} kg CO₂e{T("perYear")} ·{" "}
+                  {scenarioSums.eur <= 0 ? "−" : "+"}{fmtEur(lang, Math.abs(scenarioSums.eur))}{T("perYear")}
+                  {scenarioCommitted ? ` · ${T("inPromiseAlready")}` : ""}
+                </span>
+                {scenarioCommitted ? (
+                  <button className="btn" onClick={() => goTab("levers")}>{T("nextLevers")}</button>
+                ) : (
+                  <button className="btn" onClick={doCommit}>
+                    {draftIds.length > 0 ? T("updatePromiseScenario") : T("commitAll")} →
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </>
       )}
 
       {tab === "levers" && (
         <>
+          {commitNote != null && (
+            <p className="commit-banner">{T("commitDone").replace("{n}", String(commitNote))}</p>
+          )}
           <h2 className="serif">{T("leversTitle")}</h2>
           <p className="muted">{T("leversSub")}</p>
 

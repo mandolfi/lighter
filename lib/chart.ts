@@ -83,6 +83,51 @@ export function buildChartRows(
   });
 }
 
+export interface StackedBar {
+  seriesId: string;
+  /** modelled total in the selected register (sum of segments) */
+  total: number;
+  /** bar length as % of the longest bar — absolute scale, not 100% */
+  barWidthPct: number;
+  segments: Array<{
+    category: CategoryId; value: number;
+    /** segment width inside its own bar, % */
+    widthPct: number;
+    /** share of its own total, % (secondary) */
+    sharePct: number;
+  }>;
+  /** categories excluded because this register is not modelled for them */
+  excluded: CategoryId[];
+}
+
+/**
+ * Absolute stacked bars: same category split as the old 100% composition,
+ * but bar length is proportional to the real total in the register
+ * (e.g. reference 13.438 kg CO₂e is visibly longer than now 7.282 kg).
+ * Non-modelled categories are excluded and named, never fake 0 segments.
+ */
+export function absoluteStacked(series: ChartSeries[], register: Register): StackedBar[] {
+  const bars = series.map((s) => {
+    const excluded = CHART_CATEGORIES.filter((c) => (NOT_MODELLED[c] ?? []).includes(register));
+    const modelled = CHART_CATEGORIES.filter((c) => !excluded.includes(c));
+    const values = modelled.map((category) => ({
+      category, value: Math.max(0, s.byCategory[category]?.[register] ?? 0),
+    }));
+    const total = values.reduce((acc, x) => acc + x.value, 0);
+    return {
+      seriesId: s.id, total, barWidthPct: 0, excluded,
+      segments: values.filter((x) => x.value > 0).map((x) => ({
+        category: x.category, value: x.value,
+        widthPct: total > 0 ? (x.value / total) * 100 : 0,
+        sharePct: total > 0 ? (x.value / total) * 100 : 0,
+      })),
+    };
+  });
+  const max = Math.max(1, ...bars.map((b) => b.total));
+  for (const b of bars) b.barWidthPct = (b.total / max) * 100;
+  return bars;
+}
+
 /** 100% composition shares per series, for the stacked composition bars. */
 export function compositionShares(
   series: ChartSeries[],
